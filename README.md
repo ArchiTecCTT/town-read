@@ -8,9 +8,13 @@ A **market** is one prompt's worth of businesses: one city, or several cities re
 
 1. **Scrape** (`townread/scrape.py`): find the businesses on Google Maps and pull their reviews through Nimble.
 2. **Build the prompt** (`townread/corpus.py`): one text with every business and review, each with an id. Reviewers' names are left out. A market built from several others shares a token budget evenly between the cities.
-3. **Ask** (`townread/ask.py`): one Savant request holds the whole text plus the question. The answer comes back as points, each with review ids and quotes.
-4. **Check** (`townread/verify.py`): every quote is looked up in the review it cites. A quote counts only if it is there word for word.
-5. **Show** (`townread/server.py`, `web/`): a page with a switch between markets, the questions asked of each, the answers, and the full review behind any quote.
+3. **Read** (`townread/ask.py`): one Savant request holds the whole text plus the question. The answer comes back as points, each with quotes and a one-sentence test of what a review must say to support it.
+4. **Check the quotes** (`townread/verify.py`): every quote is looked up in the review it cites. If it is not there but another review holds it word for word, it is re-pointed there; otherwise it is dropped. Nothing unverified is shown.
+5. **Count** (`townread/audit.py`): SubQ Snap, a small yes/no model, reads every review of the market against every point's test. The number next to a point is that count, with each city's share.
+6. **Correct** (`townread/audit.py`): Savant gets its draft back with the counts and rewrites the answer to agree with them. Points fewer than three reviews support are removed.
+7. **Show** (`townread/server.py`, `web/`): a page with a switch between markets, the questions asked of each, the answers, and the full review behind any quote.
+
+Why two models: one long read finds what matters across a whole market but skips individual reviews (about 7 in 10 found), while the small model reading every review finds 95 in 100 and cannot tell you what to look for. [BENCH.md](BENCH.md) has the numbers.
 
 ## Run it
 
@@ -19,7 +23,8 @@ export NIMBLE_API_KEY=... SUBQ_API_KEY=...     # or SUBQ_API_KEY_1, _2, ... to r
 python -m townread.scrape manila "veterinary clinic,animal hospital" --areas "Makati,Quezon City,Taguig" --country PH --match "veterin,animal hospital" --top 200
 python -m townread.corpus manila --kind "Veterinary clinics" --city "Metro Manila"
 python -m townread.corpus world --kind "Veterinary clinics" --city "Five cities" --from manila,singapore,dubai,london,sydney --budget 3200000
-python -m townread.ask world "How do the reasons pet owners leave their vet differ between these cities?"
+python -m townread.ask world "How do the reasons pet owners leave their vet differ between these cities?"   # read, check, count, correct
+python -m townread.audit                       # count and correct any stored answer that has not been through it
 python -m townread.server --port 4340          # then open http://127.0.0.1:4340
 uv run --with hypothesis --with pytest pytest  # the rules the quote check and the prompt builder keep
 ```

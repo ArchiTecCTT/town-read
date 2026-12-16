@@ -110,15 +110,17 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
     answer, usage, seconds, first = savant(prompt((home / "corpus.txt").read_text(), question, question_first, list_support), schema(list_support), effort, key,
                                            cache_key=None if question_first else f"townread-{market}", on_progress=on_progress)
     checks = check_answer(answer, index)
-    if audit:
-        from .audit import count_support, revise
-        checks |= count_support(answer, index)
-        checks |= revise(question, answer, index, key)
     out = {"id": name or answer_id(question, effort), "question": question, "effort": effort, "asked_at": int(started), "seconds": seconds,
            "first_token_seconds": first, "usage": usage, "cost_usd": cost_usd(usage), "checks": checks, **answer}
     folder = out_dir or home / "answers"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    path = folder / f"{out['id']}.json"
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=1))  # the read is saved before the count, so a failed count never loses it
+    if audit:
+        from .audit import count_support, revise
+        out["checks"] |= count_support(out, index)
+        out["checks"] |= revise(question, out, index, key)
+        path.write_text(json.dumps(out, ensure_ascii=False, indent=1))
     return out
 
 

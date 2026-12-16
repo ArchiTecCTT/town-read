@@ -2,13 +2,23 @@
 SubQ Snap, a small yes/no model, then reads every review on its own against every test. The number shown for a point
 is the number of reviews that pass, so it is a count, not the reader's estimate.
 """
-import concurrent.futures as cf, json, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, json, random, threading, time, urllib.error, urllib.request
 
 from .ask import api_key, cost_usd, key_numbers, savant
 
 SNAP = "subq-snap-1.3"
 SNAP_PRICE = 0.04  # USD per 1M input tokens; output is not billed
 THRESHOLD = 0.5
+PER_MINUTE = 1000  # Snap allows 1,200 requests a minute per key; stay under it
+_pace, _next = threading.Lock(), {}
+
+
+def wait_turn(key):
+    """Space this process's Snap calls on one key evenly, so a sweep never bursts past the per-minute limit."""
+    with _pace:
+        at = max(_next.get(key, 0.0), time.monotonic())
+        _next[key] = at + 60 / PER_MINUTE
+    time.sleep(max(0.0, at - time.monotonic()))
 ASK = ("Does this customer review meet the test? Answer yes only if the review itself says so; a review that is merely about the same "
        "business or topic does not count.\nTest: ")
 
@@ -19,21 +29,24 @@ def snap(review: str, tests: list[str], key: int | None = None) -> tuple[list[fl
             "questions": {f"t{n}": {"type": "noul", "instructions": ASK + t} for n, t in enumerate(tests)}}
     req = urllib.request.Request("https://api.subq.ai/v1/systemone", data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + api_key(key), "Content-Type": "application/json"})
-    for attempt in range(6):
+    for attempt in range(40):
+        wait_turn(key)
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 d = json.loads(r.read())
                 return [d["answers"][f"t{n}"]["noul"] for n in range(len(tests))], (d.get("usage") or {}).get("input_tokens", 0)
         except urllib.error.HTTPError as e:
-            if e.code not in (429, 500, 502, 503, 529) or attempt == 5:
+            if e.code not in (429, 500, 502, 503, 529) or attempt == 39:
                 raise RuntimeError(f"Snap answered {e.code}: {e.read().decode()[:200]}") from None
+            # Over the limit (another process may share the key): nothing was charged, so wait and send again.
+            time.sleep(random.uniform(5, 20) if e.code == 429 else min(30, 2 ** attempt))
         except (urllib.error.URLError, TimeoutError):
-            if attempt == 5:
+            if attempt == 39:
                 raise
-        time.sleep(2 ** attempt)
+            time.sleep(min(30, 2 ** attempt))
 
 
-def sweep(texts: list[str], tests: list[str], workers: int = 40) -> tuple[list[list[float]], int]:
+def sweep(texts: list[str], tests: list[str], workers: int = 60) -> tuple[list[list[float]], int]:
     """Every review against every test. Returns ([per review: probability per test], tokens read)."""
     keys = key_numbers() or [None]
     with cf.ThreadPoolExecutor(workers) as ex:
@@ -130,3 +143,40 @@ def revise(question: str, answer: dict, index: dict, key: int | None = None) -> 
     removed = [{"title": p["title"], "reviews": p["counted"]["reviews"]} for n, p in enumerate(points) if n not in seen]
     answer.update({"draft_headline": answer["headline"], "headline": new["headline"], "points": kept, "removed_points": removed})
     return {"revised": True, "points_removed": len(removed), "revise_seconds": seconds, "revise_cost_usd": cost_usd(usage)}
+
+
+def audit_stored(market: str, answer_id: str, key: int | None = None) -> dict | None:
+    """Count and correct an answer already on disk. Returns its checks, or None if it has nothing to count or is done."""
+    from . import market_dir
+    path = market_dir(market) / "answers" / f"{answer_id}.json"
+    a = json.loads(path.read_text())
+    if not a["points"] or not all(p.get("test") for p in a["points"]) or all("counted" in p for p in a["points"]):
+        return None
+    index = json.loads((market_dir(market) / "index.json").read_text())
+    a["checks"] |= count_support(a, index)
+    a["checks"] |= revise(a["question"], a, index, key)
+    path.write_text(json.dumps(a, ensure_ascii=False, indent=1))
+    return a["checks"]
+
+
+if __name__ == "__main__":
+    from . import DATA
+    ap = argparse.ArgumentParser(description="Count and correct stored answers that have not been through it yet.")
+    ap.add_argument("markets", nargs="*", help="default: every market, largest first"); ap.add_argument("--watch", type=int, default=0, help="keep looking for new answers for this many minutes")
+    a = ap.parse_args()
+    until = time.time() + a.watch * 60
+    while True:
+        slugs = a.markets or sorted((d.name for d in (DATA / "markets").iterdir() if (d / "answers").is_dir()),
+                                    key=lambda s: -(DATA / "markets" / s / "index.json").stat().st_size)
+        did = 0
+        for slug in slugs:
+            for f in sorted((DATA / "markets" / slug / "answers").glob("*.json")):
+                c = audit_stored(slug, f.stem)
+                if c:
+                    did += 1
+                    print(f"{slug} {f.stem}: Snap counted {c['support_counted']} passes in {c['snap_seconds']} s for ${c['snap_cost_usd']}, revised {c.get('revised')}, "
+                          f"{c.get('points_removed')} points removed", flush=True)
+        if time.time() >= until:
+            break
+        if not did:
+            time.sleep(20)

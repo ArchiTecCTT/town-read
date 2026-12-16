@@ -26,7 +26,7 @@ const named = (text) => text.replace(/\bC\d{3,4}\b/g, (id) => ((facts[market.slu
 const share = (n, of) => { const p = (100 * n) / of; return `${p >= 10 ? Math.round(p) : p.toFixed(1)}%`; };
 // How many reviews back a point. Counted answers give a real count, with each city's share of its own reviews.
 function countLine(p) {
-  if (!p.counted) return p.support_checked ? `${num(p.support_checked.length)} reviews, each checked` : `about ${num(p.reviews_count)} reviews, by its own count`;
+  if (!p.counted) return p.reviews_count ? `about ${num(p.reviews_count)} reviews, by its own count` : "being counted";
   const per = (facts[market.slug] || {}).reviews_by_city || {};
   const cities = Object.keys(per);
   if (cities.length < 2) return `${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`;
