@@ -39,13 +39,19 @@ const stars = (r) => (r.kind === "site" ? "its own website" : `${Math.round(r.ra
 
 // How many reviews back a point. Counted answers give a real count, with each city's share of its own reviews.
 function countLine(p) {
-  if (!p.counted) return p.reviews_count ? `about ${num(p.reviews_count)} reviews, by its own count` : "being counted";
+  if (!p.counted) return [p.reviews_count ? `about ${num(p.reviews_count)} reviews, by its own count` : "being counted"];
   const per = (facts[market.slug] || {}).reviews_by_city || {};
   const cities = Object.keys(per);
-  if (p.business) return `about ${num(p.counted.reviews)} of its ${num(p.counted.of)} reviews (${share(p.counted.reviews, p.counted.of)})`;
-  if (p.city) return `about ${num(p.counted.reviews)} of ${num(p.counted.of)} reviews in ${p.city} (${share(p.counted.reviews, p.counted.of)})`;
-  if (cities.length < 2) return `about ${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`;
-  return `about ${num(p.counted.reviews)} reviews · ` + cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`).join(" · ");
+  if (p.business) return [`about ${num(p.counted.reviews)} of its ${num(p.counted.of)} reviews (${share(p.counted.reviews, p.counted.of)})`];
+  if (p.city) return [`about ${num(p.counted.reviews)} of ${num(p.counted.of)} reviews in ${p.city} (${share(p.counted.reviews, p.counted.of)})`];
+  if (cities.length < 2) return [`about ${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`];
+  return [`about ${num(p.counted.reviews)} reviews`, ...cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`)];
+}
+// A line of facts that only ever wraps between two facts, never inside one.
+function factLine(parts) {
+  const line = el("p", "count");
+  parts.forEach((part, n) => { if (n) line.append(" · "); line.append(el("span", "nb", part)); });
+  return line;
 }
 // Whether a point is said more or less lately, shown only when the difference is clear.
 function trendLine(t) {
@@ -173,7 +179,7 @@ async function drawAnswer() {
   const points = el("div", "points");
   for (const p of a.points) {
     const art = el("article", "point"), left = el("div"), quotes = el("ul", "quotes");
-    left.append(el("h2", null, named(p.title)), el("p", "count", countLine(p)));
+    left.append(el("h2", null, named(p.title)), factLine(countLine(p)));
     const trend = trendLine(p.trend);
     if (trend) left.append(el("p", "count", trend));
     left.append(el("p", "detail", named(p.detail)));
@@ -297,7 +303,8 @@ async function loadMarkets() {
   if (!markets.length) return;
   if (!market) {
     const wanted = location.hash.slice(1);
-    return pick((markets.find((m) => m.slug === wanted) || markets.find((m) => m.answers) || markets[0]).slug);
+    const biggest = markets.filter((m) => m.answers).sort((a, b) => b.tokens - a.tokens)[0];
+    return pick((markets.find((m) => m.slug === wanted) || biggest || markets[0]).slug);
   }
   const was = market;
   market = markets.find((m) => m.slug === was.slug);

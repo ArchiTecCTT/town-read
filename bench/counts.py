@@ -25,6 +25,8 @@ def check(market, answer_id, index):
     with cf.ThreadPoolExecutor(16) as ex:
         votes = list(ex.map(lambda r: [judge(m, index[r[3]]["text"], r[1]) for m in JUDGES], rows))
     out = []
+    score = {(p["title"], i): s for p in a["points"] for i, s in zip(p["support_checked"], p.get("support_scores") or [])}
+    detail = [{"point": r[0], "side": r[2], "review": r[3], "votes": v, "snap": score.get((r[0], r[3]))} for r, v in zip(rows, votes)]
     for p in a["points"]:
         cell = {}
         for side in ("counted", "not counted"):
@@ -34,7 +36,7 @@ def check(market, answer_id, index):
         # What the sample implies the true number is: the counted ones that hold, plus the uncounted ones that should have been.
         implied = shown * c["yes"] / max(1, c["settled"]) + (len(index) - shown) * n["yes"] / max(1, n["settled"])
         out.append({"point": p["title"], "shown": shown, "counted_right": c, "missed_in_uncounted": n, "implied_true_count": round(implied)})
-    return {"market": market, "answer": answer_id, "question": a["question"], "points": out}
+    return {"market": market, "answer": answer_id, "question": a["question"], "points": out, "reviews": detail}
 
 
 if __name__ == "__main__":
@@ -47,3 +49,7 @@ if __name__ == "__main__":
             c, n = p["counted_right"], p["missed_in_uncounted"]
             print(f"  {p['point'][:52]:<52} shown {p['shown']:>5} | counted and right {c['yes']:>2} of {c['settled']:>2} | "
                   f"not counted but should be {n['yes']:>2} of {n['settled']:>2} | sample implies about {p['implied_true_count']}")
+    settled = [d for r in results for d in r["reviews"] if d["side"] == "counted" and len(set(d["votes"])) == 1 and d["snap"] is not None]
+    for t in (0.5, 0.6, 0.7, 0.8, 0.9):  # would a stricter cut-off on Snap's own probability make the counts more right?
+        kept = [d for d in settled if d["snap"] >= t]
+        print(f"Snap at least {t}: keeps {len(kept)} of {len(settled)} sampled counted reviews, {sum(d['votes'][0] for d in kept)} right ({sum(d['votes'][0] for d in kept) / max(1, len(kept)):.0%})")

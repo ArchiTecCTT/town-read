@@ -46,12 +46,38 @@ def snap(review: str, tests: list[str], key: int | None = None) -> tuple[list[fl
             time.sleep(min(30, 2 ** attempt))
 
 
+def snap_many(reviews: list[str], tests: list[str], key: int | None = None) -> tuple[list[list[float]], int]:
+    """Several reviews in one Snap call: one question per review and test. Returns ([per review: probability per test], tokens read)."""
+    body = {"model": SNAP, "state": {f"review_{i + 1}": r for i, r in enumerate(reviews)},
+            "questions": {f"r{i}t{n}": {"type": "noul", "instructions": f"Look only at review_{i + 1}. " + ASK + t} for i in range(len(reviews)) for n, t in enumerate(tests)}}
+    req = urllib.request.Request("https://api.subq.ai/v1/systemone", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": "Bearer " + api_key(key), "Content-Type": "application/json"})
+    for attempt in range(40):
+        wait_turn(key)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                d = json.loads(r.read())
+                return [[d["answers"][f"r{i}t{n}"]["noul"] for n in range(len(tests))] for i in range(len(reviews))], (d.get("usage") or {}).get("input_tokens", 0)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 529) or attempt == 39:
+                raise RuntimeError(f"Snap answered {e.code}: {e.read().decode()[:200]}") from None
+            time.sleep(random.uniform(5, 20) if e.code == 429 else min(30, 2 ** attempt))
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 39:
+                raise
+            time.sleep(min(30, 2 ** attempt))
+
+
+BATCH = 4  # reviews per Snap call. bench/batch.py: as accurate as one a call (90% against 93% precise, 140 against 139 of 147 found), a quarter of the calls
+
+
 def sweep(texts: list[str], tests: list[str], workers: int = 60) -> tuple[list[list[float]], int]:
     """Every review against every test. Returns ([per review: probability per test], tokens read)."""
     keys = key_numbers() or [None]
+    groups = [texts[n:n + BATCH] for n in range(0, len(texts), BATCH)]
     with cf.ThreadPoolExecutor(workers) as ex:
-        out = list(ex.map(lambda t: snap(t[1], tests, keys[t[0] % len(keys)]), enumerate(texts)))
-    return [p for p, _ in out], sum(n for _, n in out)
+        out = list(ex.map(lambda g: snap_many(g[1], tests, keys[g[0] % len(keys)]), enumerate(groups)))
+    return [p for rows, _ in out for p in rows], sum(n for _, n in out)
 
 
 def judge_many(pairs, workers=40):
@@ -161,17 +187,25 @@ def revise(question: str, answer: dict, index: dict, key: int | None = None) -> 
     return {"revised": True, "points_removed": len(removed), "revise_seconds": seconds, "revise_cost_usd": cost_usd(usage)}
 
 
-def audit_stored(market: str, answer_id: str, key: int | None = None) -> dict | None:
-    """Count and correct an answer already on disk. Returns its checks, or None if it has nothing to count or is done."""
+def audit_stored(market: str, answer_id: str, key: int | None = None, later=None) -> dict | None:
+    """Count and correct an answer already on disk. Returns its checks, or None if it has nothing to count or is done.
+    With `later` (a thread pool), the correction runs there, so the next count does not wait for Savant."""
     from . import market_dir
+    from .corpus import put
     path = market_dir(market) / "answers" / f"{answer_id}.json"
     a = json.loads(path.read_text())
-    if not a["points"] or not all(p.get("test") for p in a["points"]) or all("counted" in p for p in a["points"]):
+    counted = all("counted" in p for p in a["points"])
+    if not a["points"] or not all(p.get("test") for p in a["points"]) or (counted and "revised" in a["checks"]):
         return None
     index = json.loads((market_dir(market) / "index.json").read_text())
-    a["checks"] |= count_support(a, index)
-    a["checks"] |= revise(a["question"], a, index, key)
-    path.write_text(json.dumps(a, ensure_ascii=False, indent=1))
+    if not counted:  # counted but not corrected means the correction was cut short: only that is done again
+        a["checks"] |= count_support(a, index)
+        put(path, json.dumps(a, ensure_ascii=False, indent=1))
+
+    def correct():
+        a["checks"] |= revise(a["question"], a, index, key)
+        put(path, json.dumps(a, ensure_ascii=False, indent=1))
+    later.submit(correct) if later else correct()
     return a["checks"]
 
 
@@ -180,19 +214,20 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Count and correct stored answers that have not been through it yet.")
     ap.add_argument("markets", nargs="*", help="default: every market, largest first"); ap.add_argument("--watch", type=int, default=0, help="keep looking for new answers for this many minutes")
     a = ap.parse_args()
-    until = time.time() + a.watch * 60
-    while True:
-        slugs = a.markets or sorted((d.name for d in (DATA / "markets").iterdir() if (d / "answers").is_dir()),
-                                    key=lambda s: -(DATA / "markets" / s / "index.json").stat().st_size)
-        did = 0
-        for slug in slugs:
-            for f in sorted((DATA / "markets" / slug / "answers").glob("*.json")):
-                c = audit_stored(slug, f.stem)
-                if c:
-                    did += 1
-                    print(f"{slug} {f.stem}: Snap counted {c['support_counted']} passes in {c['snap_seconds']} s for ${c['snap_cost_usd']}, revised {c.get('revised')}, "
-                          f"{c.get('points_removed')} points removed", flush=True)
-        if time.time() >= until:
-            break
-        if not did:
-            time.sleep(20)
+    until, keys, n = time.time() + a.watch * 60, key_numbers() or [None], 0
+    with cf.ThreadPoolExecutor(8) as later:
+        while True:
+            slugs = a.markets or sorted((d.name for d in (DATA / "markets").iterdir() if (d / "answers").is_dir() and (d / "index.json").exists()),
+                                        key=lambda s: -(DATA / "markets" / s / "index.json").stat().st_size)
+            did = 0
+            for slug in slugs:
+                for f in sorted((DATA / "markets" / slug / "answers").glob("*.json")):
+                    n += 1
+                    c = audit_stored(slug, f.stem, keys[n % len(keys)], later)
+                    if c:
+                        did += 1
+                        print(f"{slug} {f.stem}: Snap counted {c.get('support_counted')} passes in {c.get('snap_seconds')} s for ${c.get('snap_cost_usd')}", flush=True)
+            if time.time() >= until and not did:
+                break
+            if not did:
+                time.sleep(20)

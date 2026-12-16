@@ -5,6 +5,7 @@
 import argparse, hashlib, json, os, pathlib, re, time, urllib.error, urllib.request
 
 from . import market_dir
+from .corpus import put
 from .verify import check_answer
 
 MODEL = "subq-savant-1.4"
@@ -122,12 +123,12 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
     folder = out_dir or home / "answers"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{out['id']}.json"
-    path.write_text(json.dumps(out, ensure_ascii=False, indent=1))  # the read is saved before the count, so a failed count never loses it
+    put(path, json.dumps(out, ensure_ascii=False, indent=1))  # the read is saved before the count, so a failed count never loses it
     if audit:
         from .audit import count_support, revise
         out["checks"] |= count_support(out, index)
         out["checks"] |= revise(question, out, index, key)
-        path.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+        put(path, json.dumps(out, ensure_ascii=False, indent=1))
     return out
 
 

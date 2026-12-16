@@ -8,10 +8,8 @@ the clinic from outside. Each method's flags are scored against the answer key f
 import json, re
 
 from townread import DATA, market_dir
+from townread.outreach import CLAIM  # one claim, used by the benchmark and by the prospect list
 
-CLAIM = ("The reviewer could not reach the clinic or get an answer from it from outside: calls not answered, the phone always busy or unattended, no reply to "
-         "texts, Viber, Messenger or other messages, unable to book or confirm an appointment by phone or message, hung up on, or a promised call back that "
-         "never came. Waiting inside the clinic, rude staff in person, prices and medical outcomes do not count.")
 KEYWORDS = re.compile(r"(no one (answer|pick|respond|repl)|nobody (answer|pick|respond|repl)|(not|never|n't|don.t|doesn.t|didn.t|won.t) (even )?(answer|pick(ing)? up|respond|reply|replied|return(ed)? (my|our) call|call(ed)? (me |us )?back)|unanswered|no (reply|response|answer)|can.?t (be )?(reach|contact|get through|book)|cannot (be )?(reach|contact|book)|unreachable|hard to (reach|contact|book)|(phone|line|number|landline).{0,40}(busy|ringing|not working|unattended|off|dead)|hung up|hang up|binabaan|walang (sumasagot|sagot|reply)|hindi (sumasagot|sinasagot|nagrereply|ma-?contact|makontak)|di (sumasagot|sinasagot|nagrereply)|seen ?zone|left on (read|seen)|inbox.{0,30}(no|not)|messenger.{0,60}(no|not|never))", re.I)
 EXP = DATA / "experiments"
 
