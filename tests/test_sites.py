@@ -1,7 +1,7 @@
 """Rules the website reader and the prompt builder must keep when a business's own website goes in next to its reviews."""
 from hypothesis import given, strategies as st
 
-from townread.audit import THRESHOLD, tally
+from townread.audit import tally
 from townread.corpus import PASSAGES, build, passages
 from townread.sites import sentences
 

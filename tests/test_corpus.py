@@ -51,7 +51,7 @@ def test_without_a_budget_nothing_with_text_is_left_out(sources):
     assert len(index) == texts
 
 
-from townread.audit import THRESHOLD, tally
+from townread.audit import SURE, tally
 
 probability = st.floats(0, 1)
 
@@ -76,11 +76,11 @@ def test_a_point_counts_exactly_the_reviews_that_pass_its_test(data):
         scope = asked_city[n] if not one and asked_city[n] in cities and len(cities) > 1 else ""
         inside = [i for i in ids if (index[i]["cid"] == one if one else not scope or index[i]["city"] == scope)]
         assert point["business"] == one
-        passed = [i for i, p in zip(ids, probs) if p[n] >= THRESHOLD and i in inside]
+        passed = [i for i, p in zip(ids, probs) if p[n] >= SURE and i in inside]
         c = point["counted"]
         assert point["city"] == scope and c["of"] == len(inside)
         assert point["support_checked"] == passed and c["reviews"] == len(passed) == sum(c["by_city"].values()) == len(point["support_scores"])
-        assert all(s >= THRESHOLD for s in point["support_scores"])
+        assert all(s >= SURE for s in point["support_scores"])
         assert c["listed_and_counted"] <= min(c["listed_by_savant"], c["reviews"])  # present because the point came with a support list
     assert totals["support_counted"] == sum(p["counted"]["reviews"] for p in answer["points"])
 
@@ -129,3 +129,26 @@ def test_a_trend_compares_the_same_businesses_with_themselves(data):
     assert t["newer"][1] == t["older"][1] == halves
     assert t["newer"][0] + t["older"][0] <= sum(1 for i in passed if index[i].get("latest"))
     assert (t["z"] > 0) == (t["newer"][0] > t["older"][0]) or t["z"] == 0
+
+
+@given(st.data())
+def test_a_recount_keeps_only_the_reviews_snap_was_sure_of(data):
+    """Applying the stricter cut-off to a stored answer drops the unsure reviews, keeps the totals true, and changes nothing the second time."""
+    from townread.audit import recount
+    ids = [f"C{n:03d}-R01" for n in range(1, data.draw(st.integers(1, 12)) + 1)]
+    index = {i: {"cid": i[:4], "city": data.draw(st.sampled_from(["A", "B"]))} for i in ids}
+    points = []
+    for _ in range(data.draw(st.integers(1, 3))):
+        mine = data.draw(st.lists(st.sampled_from(ids), unique=True))
+        scores = [data.draw(st.sampled_from([0.5, 0.6, 0.79, 0.8, 0.95, 1.0])) for _ in mine]
+        points.append({"title": "new", "detail": "new", "draft": {"title": "old", "detail": "old"}, "counted": {"reviews": len(mine), "of": len(ids), "by_city": {}},
+                       "support_checked": list(mine), "support_scores": scores})
+    before = [dict(zip(p["support_checked"], p["support_scores"])) for p in points]
+    answer = {"headline": "h", "draft_headline": "d", "checks": {"revised": True}, "points": points}
+    changed = recount(answer, index)
+    assert changed == any(s < SURE for b in before for s in b.values())
+    for p, b in zip(answer["points"], before):
+        assert p["support_checked"] == [i for i, s in b.items() if s >= SURE] or not any(s < SURE for s in b.values())
+        assert p["counted"]["reviews"] == len(p["support_checked"]) == len(p["support_scores"]) or not b
+        assert all(s >= SURE for s in p["support_scores"])
+    assert ("revised" not in answer["checks"]) == changed and not recount(answer, index)

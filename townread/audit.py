@@ -8,7 +8,8 @@ from .ask import api_key, cost_usd, key_numbers, savant
 
 SNAP = "subq-snap-1.3"
 SNAP_PRICE = 0.04  # USD per 1M input tokens; output is not billed
-THRESHOLD = 0.5
+THRESHOLD = 0.5  # Snap thinks it more likely than not: the cut-off for finding every review that might say something
+SURE = 0.8       # the cut-off for counting. bench/counts.py: 86% of reviews counted at 0.5 hold, 93% at 0.8, and the totals come out closer to the judges'
 PER_MINUTE = 1000  # Snap allows 1,200 requests a minute per key; stay under it
 _pace, _next = threading.Lock(), {}
 
@@ -23,10 +24,10 @@ ASK = ("Does this customer review meet the test? Answer yes only if the review i
        "business or topic does not count.\nTest: ")
 
 
-def snap(review: str, tests: list[str], key: int | None = None) -> tuple[list[float], int]:
+def snap(review: str, tests: list[str], key: int | None = None, ask: str = ASK) -> tuple[list[float], int]:
     """For one review, Snap's probability that it meets each test, and the tokens it read."""
     body = {"model": SNAP, "state": {"review": review},
-            "questions": {f"t{n}": {"type": "noul", "instructions": ASK + t} for n, t in enumerate(tests)}}
+            "questions": {f"t{n}": {"type": "noul", "instructions": ask + t} for n, t in enumerate(tests)}}
     req = urllib.request.Request("https://api.subq.ai/v1/systemone", data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + api_key(key), "Content-Type": "application/json"})
     for attempt in range(40):
@@ -104,7 +105,7 @@ def tally(answer: dict, index: dict, ids: list[str], probs: list[list[float]]) -
         city = point.get("city") if not business and point.get("city") in per_city and len(per_city) > 1 else ""
         point["city"] = city
         inside = lambda i: index[i].get("cid") == business if business else (not city or index[i].get("city") == city)
-        hits = [(i, p[n]) for i, p in zip(ids, probs) if p[n] >= THRESHOLD and inside(i)]
+        hits = [(i, p[n]) for i, p in zip(ids, probs) if p[n] >= SURE and inside(i)]
         passed = [i for i, _ in hits]
         asked = "support" in point
         listed = {i.strip().strip("[]") for i in point.pop("support", [])} & set(index)
@@ -187,6 +188,29 @@ def revise(question: str, answer: dict, index: dict, key: int | None = None) -> 
     return {"revised": True, "points_removed": len(removed), "revise_seconds": seconds, "revise_cost_usd": cost_usd(usage)}
 
 
+def recount(answer: dict, index: dict) -> bool:
+    """Apply the current cut-off to an answer counted at a lower one, from the probabilities kept with it. True if anything changed."""
+    changed = False
+    for point in answer["points"]:
+        scores = point.get("support_scores")
+        if not scores or min(scores) >= SURE:
+            continue
+        hits = [(i, s) for i, s in zip(point["support_checked"], scores) if s >= SURE]
+        by_city: dict[str, int] = {}
+        for i, _ in hits:
+            by_city[index[i].get("city") or ""] = by_city.get(index[i].get("city") or "", 0) + 1
+        point["counted"] |= {"reviews": len(hits), "by_city": by_city}
+        point["support_checked"], point["support_scores"] = [i for i, _ in hits], [s for _, s in hits]
+        if "draft" in point:  # the correction was written for the old counts: go back to the draft and correct again
+            point.update(point.pop("draft"))
+        changed = True
+    if changed:
+        answer["checks"]["support_counted"] = sum(p["counted"]["reviews"] for p in answer["points"])
+        answer["checks"].pop("revised", None)
+        answer["headline"] = answer.pop("draft_headline", answer["headline"])
+    return changed
+
+
 def audit_stored(market: str, answer_id: str, key: int | None = None, later=None) -> dict | None:
     """Count and correct an answer already on disk. Returns its checks, or None if it has nothing to count or is done.
     With `later` (a thread pool), the correction runs there, so the next count does not wait for Savant."""
@@ -194,10 +218,14 @@ def audit_stored(market: str, answer_id: str, key: int | None = None, later=None
     from .corpus import put
     path = market_dir(market) / "answers" / f"{answer_id}.json"
     a = json.loads(path.read_text())
-    counted = all("counted" in p for p in a["points"])
-    if not a["points"] or not all(p.get("test") for p in a["points"]) or (counted and "revised" in a["checks"]):
+    if not a["points"] or not all(p.get("test") for p in a["points"]):
         return None
     index = json.loads((market_dir(market) / "index.json").read_text())
+    counted = all("counted" in p for p in a["points"])
+    if counted and recount(a, index):
+        put(path, json.dumps(a, ensure_ascii=False, indent=1))
+    if counted and "revised" in a["checks"]:
+        return None
     if not counted:  # counted but not corrected means the correction was cut short: only that is done again
         a["checks"] |= count_support(a, index)
         put(path, json.dumps(a, ensure_ascii=False, indent=1))
@@ -214,7 +242,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Count and correct stored answers that have not been through it yet.")
     ap.add_argument("markets", nargs="*", help="default: every market, largest first"); ap.add_argument("--watch", type=int, default=0, help="keep looking for new answers for this many minutes")
     a = ap.parse_args()
-    until, keys, n = time.time() + a.watch * 60, key_numbers() or [None], 0
+    until, keys, n, sent = time.time() + a.watch * 60, key_numbers() or [None], 0, set()
     with cf.ThreadPoolExecutor(8) as later:
         while True:
             slugs = a.markets or sorted((d.name for d in (DATA / "markets").iterdir() if (d / "answers").is_dir() and (d / "index.json").exists()),
@@ -222,11 +250,13 @@ if __name__ == "__main__":
             did = 0
             for slug in slugs:
                 for f in sorted((DATA / "markets" / slug / "answers").glob("*.json")):
+                    if f in sent:  # its correction is on its way: one is enough
+                        continue
                     n += 1
                     c = audit_stored(slug, f.stem, keys[n % len(keys)], later)
                     if c:
-                        did += 1
-                        print(f"{slug} {f.stem}: Snap counted {c.get('support_counted')} passes in {c.get('snap_seconds')} s for ${c.get('snap_cost_usd')}", flush=True)
+                        did += 1; sent.add(f)
+                        print(f"{slug} {f.stem}: {c.get('support_counted')} reviews counted, Snap {c.get('snap_seconds')} s ${c.get('snap_cost_usd')}", flush=True)
             if time.time() >= until and not did:
                 break
             if not did:
