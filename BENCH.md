@@ -49,10 +49,23 @@ Times are wall-clock with runs in parallel. Savant's reads were slow here becaus
 - A quote that is not in the review it cites is re-pointed to the review that holds the words, or dropped. Across the first 26 answers that took verified quotes from 857 of 912 to 893 of 912, with the other 19 removed from view.
 - Requests carry a cache key. A second question over the same market on the same key read 638,848 of 639,036 tokens from cache and cost $0.026.
 
+## How right are the counts on broad findings?
+
+`bench/counts.py`, two Manila answers, 16 points. For each point the same two judges read 20 reviews Snap counted and 20 it did not, against the point's own test.
+
+| | Settled by both judges | Judges say it holds |
+|---|---|---|
+| Reviews Snap counted | 279 | 225 (81%) |
+| Reviews Snap did not count | 318 | 4 (1.3%) |
+
+- **About 8 in 10 counted reviews hold**, so the page shows the counts as "about".
+- **It depends on the test.** Concrete tests score 95 to 100% ("a pet died in the clinic's care" 18 of 18, "fair pricing with no upselling" 19 of 19). Tests that join two ideas or ask for a judgment score half ("rude staff, rough handling" 5 of 11, "no breed discrimination" 6 of 15).
+- **Snap rarely skips a review that should count**, but on a common finding 1.3% of 5,000 uncounted reviews is still a few dozen.
+
 ## Limits
 
 - **One question, one market, one run per method.** Savant runs at a fixed temperature of 1, so its numbers will move between runs.
-- **Snap's precision on other tests is not measured.** The counts shown in the product for broad findings ("staff showed compassion") have not been checked against judges.
+- **The count check is a sample**: 20 reviews a side per point, two answers, one market.
 - **Pooled answer key.** A complaint no method flagged is only caught by the 400-review sample.
 
 ## Reproduce

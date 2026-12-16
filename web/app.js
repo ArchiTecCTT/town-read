@@ -29,8 +29,8 @@ function countLine(p) {
   if (!p.counted) return p.reviews_count ? `about ${num(p.reviews_count)} reviews, by its own count` : "being counted";
   const per = (facts[market.slug] || {}).reviews_by_city || {};
   const cities = Object.keys(per);
-  if (cities.length < 2) return `${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`;
-  return `${num(p.counted.reviews)} reviews · ` + cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`).join(" · ");
+  if (cities.length < 2) return `about ${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`;
+  return `about ${num(p.counted.reviews)} reviews · ` + cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`).join(" · ");
 }
 const several = () => Object.keys(market.cities || {}).length > 1;
 

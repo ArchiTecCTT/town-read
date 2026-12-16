@@ -16,10 +16,10 @@ JUDGES = ["claude-sonnet-5-5", "claude-opus-5-5"]
 SAMPLE = 400
 
 
-def judge(model, text):
+def judge(model, text, claim=CLAIM):
     # Room to think: Opus reasons before it answers, and a tight limit would cut it off before the word.
     body = {"model": model, "max_tokens": 2000, "messages": [{"role": "user", "content":
-            f"Claim: {CLAIM}\n\nDoes the customer review below meet this claim? End your reply with a last line in exactly this form: ANSWER: YES or ANSWER: NO\n\nReview: {text}"}]}
+            f"Claim: {claim}\n\nDoes the customer review below meet this claim? End your reply with a last line in exactly this form: ANSWER: YES or ANSWER: NO\n\nReview: {text}"}]}
     req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(), method="POST",
                                  headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01", "content-type": "application/json"})
     for attempt in range(5):
