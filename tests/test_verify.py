@@ -65,3 +65,40 @@ def test_whatever_the_model_cites_only_verified_quotes_stay_on_show(index, made_
     # Checking again changes nothing: evidence that was re-pointed stays where it was put.
     before = json.dumps(answer, sort_keys=True)
     assert check_answer(answer, index) == checks and json.dumps(answer, sort_keys=True) == before
+
+
+@given(st.sets(st.tuples(st.integers(1, 1200), st.sampled_from("RW"), st.integers(1, 99)), min_size=1, max_size=30), st.data())
+def test_an_id_with_other_zeros_is_the_same_review(keys, data):
+    """However Savant pads the numbers of an id, it resolves to the review that has those numbers, and to nothing else."""
+    from townread.verify import resolver
+    index = {f"C{c:03d}-{k}{n:02d}": {} for c, k, n in keys}
+    resolve = resolver(index)
+    c, k, n = data.draw(st.sampled_from(sorted(keys)))
+    written = f"C{'0' * data.draw(st.integers(0, 2))}{c}-{k}{'0' * data.draw(st.integers(0, 3))}{n}"
+    assert resolve(data.draw(st.sampled_from([written, f"[{written}]", f" {written} ", written.lower()]))) == f"C{c:03d}-{k}{n:02d}"
+    other = (data.draw(st.integers(1, 1200)), k, data.draw(st.integers(1, 99)))
+    assert (resolve(f"C{other[0]}-{k}{other[2]:04d}") in index) == (other in keys)
+    assert resolve("not an id") == "not an id"
+
+
+@given(st.lists(st.sampled_from(["", '{"points": [{"ti', 'data: not json at all']), max_size=4))
+def test_an_answer_cut_short_is_asked_again(broken):
+    """A stream that ends with nothing, or with part of an answer, is never taken as the answer: Savant is asked again,
+    and after three such streams in a row the request fails in words."""
+    import io, pytest, urllib.request
+    from townread import ask
+    good = '{"points": []}'
+    streams = [b"".join(f"data: {__import__('json').dumps({'choices': [{'delta': {'content': piece}}]})}\n".encode() for piece in ([body[:5], body[5:]] if body else []))
+               + b"data: [DONE]\n" for body in broken + [good]]
+    real, real_key, sent = urllib.request.urlopen, ask.api_key, []
+    urllib.request.urlopen = lambda req, timeout=None: (sent.append(1), io.BytesIO(streams[len(sent) - 1]))[1]
+    ask.api_key = lambda key=None: "none"
+    try:
+        if len(broken) >= 3:
+            with pytest.raises(RuntimeError, match="three times"):
+                ask.savant("text", {})
+            assert len(sent) == 3
+        else:
+            assert ask.savant("text", {})[0] == {"points": []} and len(sent) == len(broken) + 1
+    finally:
+        urllib.request.urlopen, ask.api_key = real, real_key

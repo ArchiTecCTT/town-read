@@ -76,9 +76,11 @@ button, input { font: inherit; color: inherit; }
 .point .detail { margin: 8px 0 0; color: var(--muted); }
 .quotes { list-style: none; margin: 0; padding: 0; }
 .quotes li + li { margin-top: 4px; }
+.quotes.lead { margin: 10px 0 0; max-width: 130ch; }
 .quotes button { width: 100%; text-align: left; background: none; border: 0; padding: 7px 12px; margin: 0 -12px; border-radius: 9px; cursor: pointer; display: block; transition: background-color 0.15s ease; }
 .quotes button:hover { background: rgba(214, 210, 202, 0.05); }
 .quotes .t { display: block; color: var(--text); }
+.quotes .en { display: block; margin-top: 2px; color: var(--muted); }
 .quotes .s { display: block; margin-top: 1px; color: var(--faint); font-size: 12px; }
 .quotes .s .wrong { color: var(--warn); }
 
@@ -108,6 +110,7 @@ dialog header button:hover { background: rgba(214, 210, 202, 0.07); color: var(-
 #new .row button { flex: none; height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--accent); color: #181716; font-weight: 600; cursor: pointer; }
 #new .problem { margin: 10px 0 0; }
 #review-text { margin: 0; padding: 18px 24px 26px; overflow-y: auto; white-space: pre-wrap; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+#review-english { margin: 0; padding: 12px 24px 16px; border-top: 1px solid var(--line-soft); color: var(--muted); }
 mark { background: var(--mark); color: var(--text); border-radius: 3px; padding: 1px 0; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 
 @media (prefers-reduced-motion: no-preference) {

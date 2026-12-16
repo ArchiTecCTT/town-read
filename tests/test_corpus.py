@@ -132,23 +132,53 @@ def test_a_trend_compares_the_same_businesses_with_themselves(data):
 
 
 @given(st.data())
-def test_a_recount_keeps_only_the_reviews_snap_was_sure_of(data):
-    """Applying the stricter cut-off to a stored answer drops the unsure reviews, keeps the totals true, and changes nothing the second time."""
-    from townread.audit import recount
+def test_a_review_counts_only_if_it_passes_both_looks(data):
+    """After the second look a point counts exactly the reviews that passed the first look and the stricter one, the totals agree with the
+    lists, and looking again changes nothing."""
+    from townread import audit
     ids = [f"C{n:03d}-R01" for n in range(1, data.draw(st.integers(1, 12)) + 1)]
-    index = {i: {"cid": i[:4], "city": data.draw(st.sampled_from(["A", "B"]))} for i in ids}
+    index = {i: {"cid": i[:4], "city": data.draw(st.sampled_from(["A", "B"])), "text": i} for i in ids}
+    grades = st.sampled_from([0.1, 0.5, 0.69, 0.7, 0.79, 0.8, 0.95, 1.0])
     points = []
-    for _ in range(data.draw(st.integers(1, 3))):
+    for n in range(data.draw(st.integers(1, 3))):
         mine = data.draw(st.lists(st.sampled_from(ids), unique=True))
-        scores = [data.draw(st.sampled_from([0.5, 0.6, 0.79, 0.8, 0.95, 1.0])) for _ in mine]
-        points.append({"title": "new", "detail": "new", "draft": {"title": "old", "detail": "old"}, "counted": {"reviews": len(mine), "of": len(ids), "by_city": {}},
-                       "support_checked": list(mine), "support_scores": scores})
-    before = [dict(zip(p["support_checked"], p["support_scores"])) for p in points]
+        points.append({"title": "new", "detail": "new", "test": f"test {n}", "draft": {"title": "old", "detail": "old"},
+                       "counted": {"reviews": len(mine), "of": len(ids), "by_city": {}}, "support_checked": list(mine), "support_scores": [data.draw(grades) for _ in mine]})
+    second = {(i, p["test"]): data.draw(grades) for p in points for i in p["support_checked"]}
+    first = [dict(zip(p["support_checked"], p["support_scores"])) for p in points]
     answer = {"headline": "h", "draft_headline": "d", "checks": {"revised": True}, "points": points}
-    changed = recount(answer, index)
-    assert changed == any(s < SURE for b in before for s in b.values())
-    for p, b in zip(answer["points"], before):
-        assert p["support_checked"] == [i for i, s in b.items() if s >= SURE] or not any(s < SURE for s in b.values())
-        assert p["counted"]["reviews"] == len(p["support_checked"]) == len(p["support_scores"]) or not b
-        assert all(s >= SURE for s in p["support_scores"])
-    assert ("revised" not in answer["checks"]) == changed and not recount(answer, index)
+    real, calls = audit.snap, []
+    audit.snap = lambda review, tests, key=None, ask=None: (calls.append(ask) or [second[(review, t)] for t in tests], 1)
+    try:
+        out = audit.second_look(answer, index)
+        asked = len(calls)
+        again = audit.second_look(answer, index)
+    finally:
+        audit.snap = real
+    assert all(a == audit.STRICT for a in calls) and len(calls) == asked  # the stricter instruction, and no call the second time
+    for p, f in zip(answer["points"], first):
+        want = [i for i, s in f.items() if s >= SURE and second[(i, p["test"])] >= audit.TWICE]
+        assert p["support_checked"] == want and p["counted"]["reviews"] == len(want) == len(p["support_scores"]) == len(p["support_strict"])
+        assert sum(p["counted"]["by_city"].values()) == len(want) and p["counted"]["first_look"] == len(f)
+    assert out["support_counted"] == again["support_counted"] == sum(len(p["support_checked"]) for p in answer["points"])
+    audit.undo_correction(answer)
+    assert all(p["title"] == "old" and "draft" not in p for p in answer["points"]) and answer["headline"] == "d" and "revised" not in answer["checks"]
+
+
+@given(st.lists(st.text(min_size=1, max_size=30), min_size=1, max_size=8), st.data())
+def test_a_translation_never_changes_the_evidence(quotes, data):
+    """Whatever Savant sends back as translations, the quotes that were checked stay as they are, and nothing is attached to a quote it was not given for."""
+    from townread import audit
+    answer = {"points": [{"evidence": [{"review_id": f"C001-R{n:02d}", "quote": q} for n, q in enumerate(quotes)]}]}
+    rows = data.draw(st.lists(st.fixed_dictionaries({"number": st.integers(-2, len(quotes) + 3), "english": st.text(max_size=20)}), max_size=10))
+    real = audit.savant
+    audit.savant = lambda *a, **k: ({"quotes": rows}, {}, 1, 1)
+    try:
+        out = audit.translate(answer)
+    finally:
+        audit.savant = real
+    evidence = answer["points"][0]["evidence"]
+    assert [e["quote"] for e in evidence] == quotes and [e["review_id"] for e in evidence] == [f"C001-R{n:02d}" for n in range(len(quotes))]
+    given_for = {r["number"] - 1 for r in rows if r["english"].strip()}
+    assert all(n in given_for and e["english"].strip() for n, e in enumerate(evidence) if "english" in e)
+    assert out["translated"] <= len(quotes) or len(rows) > len(quotes)

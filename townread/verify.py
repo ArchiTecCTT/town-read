@@ -13,6 +13,16 @@ def clean_id(review_id: str) -> str:
     return review_id.strip().strip("[]")
 
 
+def resolver(index: dict):
+    """A function from an id as a model wrote it to the id the review really has. Savant sometimes pads the numbers
+    differently (C035-R029 for C035-R29); the numbers decide, not the zeros. An id that matches nothing comes back cleaned."""
+    def key(rid):
+        m = re.fullmatch(r"C0*(\d+)-([RW])0*(\d+)", clean_id(rid), re.I)
+        return (int(m[1]), m[2].upper(), int(m[3])) if m else None
+    real = {key(i): i for i in index if key(i)}
+    return lambda rid: rid if (rid := clean_id(rid)) in index else real.get(key(rid), rid)
+
+
 def quote_span(quote: str, text: str):
     """Where `quote` sits in `text` (start, end in the original text), or None if it is not there word for word."""
     q = norm(quote).strip(' ."')
@@ -62,11 +72,12 @@ def check_answer(answer: dict, index: dict) -> dict:
     to the point's `dropped` list, so nothing on show is unverified.
     """
     folded: dict = {}
+    resolve = resolver(index)
     total = exact = moved = dropped = missing = 0
     for point in answer.get("points", []):
         kept, out = [], []
         for ev in point.get("evidence", []) + point.pop("dropped", []):
-            rid = clean_id(ev.get("cited_as") or ev["review_id"])
+            rid = resolve(ev.get("cited_as") or ev["review_id"])
             review = index.get(rid)
             ev = {"review_id": rid, "quote": ev["quote"]}
             span = quote_span(ev["quote"], review["text"]) if review else None

@@ -42,10 +42,10 @@ function countLine(p) {
   if (!p.counted) return [p.reviews_count ? `about ${num(p.reviews_count)} reviews, by its own count` : "being counted"];
   const per = (facts[market.slug] || {}).reviews_by_city || {};
   const cities = Object.keys(per);
-  if (p.business) return [`about ${num(p.counted.reviews)} of its ${num(p.counted.of)} reviews (${share(p.counted.reviews, p.counted.of)})`];
-  if (p.city) return [`about ${num(p.counted.reviews)} of ${num(p.counted.of)} reviews in ${p.city} (${share(p.counted.reviews, p.counted.of)})`];
-  if (cities.length < 2) return [`about ${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`];
-  return [`about ${num(p.counted.reviews)} reviews`, ...cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`)];
+  if (p.business) return [`${num(p.counted.reviews)} of its ${num(p.counted.of)} reviews (${share(p.counted.reviews, p.counted.of)})`];
+  if (p.city) return [`${num(p.counted.reviews)} of ${num(p.counted.of)} reviews in ${p.city} (${share(p.counted.reviews, p.counted.of)})`];
+  if (cities.length < 2) return [`${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`];
+  return [`${num(p.counted.reviews)} reviews`, ...cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`)];
 }
 // A line of facts that only ever wraps between two facts, never inside one.
 function factLine(parts) {
@@ -118,7 +118,9 @@ function quoteRow(e, r, text, own) {
   const li = el("li"), b = el("button"), src = el("span", "s");
   b.type = "button";
   src.append(r ? [!own && r.clinic, !own && several() && r.city, stars(r), r.when].filter(Boolean).join(" · ") : e.review_id);
-  b.append(el("span", "t", `“${text}”`), src);
+  b.append(el("span", "t", `“${text}”`));
+  if (e.english) b.append(el("span", "en", `In English: “${e.english}”`));
+  b.append(src);
   b.disabled = !r;
   b.onclick = () => openReview(e, r);
   li.append(b);
@@ -206,12 +208,19 @@ async function drawBusiness() {
   if (shown === key) return;
   const cid = business;
   const b = await get(api("business", `&cid=${cid}`));
-  const have = await known(b.rows.flatMap((r) => r.reviews));
+  const cited = b.brief ? b.brief.evidence : [];
+  const have = await known([...b.rows.flatMap((r) => r.reviews), ...cited.map((e) => e.review_id)]);
   if (cid !== business || slug !== market.slug || view !== "businesses") return;
   shown = key;
   const meta = el("p", "meta", [several() ? b.city : b.area, b.rating && `Google rating ${b.rating} from ${num(b.reviews_total)} reviews`, `${num(b.read)} read here`,
     `compared with ${num(b.peers - 1)} other businesses${several() ? ` in ${b.city}` : ""} on ${num(b.findings)} findings`].filter(Boolean).join(" · "));
   const nodes = [el("h1", null, b.name), meta];
+  if (b.brief) {
+    nodes.push(el("p", "headline", b.brief.brief));
+    const quotes = el("ul", "quotes lead");
+    quotes.append(...cited.map((e) => quoteRow(e, have[e.review_id], e.quote.replace(/^["“]|["”]$/g, ""), true)));
+    if (cited.length) nodes.push(quotes);
+  }
   if (!b.rows.length) nodes.push(el("p", "waiting", "Nothing sets this business apart from the others on the findings compared so far."));
   for (const [title, mine] of GROUPS) {
     const rows = b.rows.filter(mine);
@@ -234,6 +243,8 @@ function openReview(e, r) {
   $("review-meta").textContent = [several() && r.city, stars(r), r.when, e.review_id, e.cited_as && `cited as ${e.cited_as}`].filter(Boolean).join(" · ");
   const body = $("review-text");
   body.replaceChildren();
+  $("review-english").textContent = e.english ? `The quote in English, by Savant: “${e.english}”` : "";
+  $("review-english").hidden = !e.english;
   if (e.span) {
     const mark = el("mark", null, r.text.slice(e.span[0], e.span[1]));
     body.append(r.text.slice(0, e.span[0]), mark, r.text.slice(e.span[1]));
@@ -279,6 +290,11 @@ async function pick(slug) {
   await refresh();
 }
 $("market").onchange = () => pick($("market").value);
+// a link to another market opened in this tab, or the address edited by hand
+addEventListener("hashchange", () => {
+  const slug = location.hash.slice(1);
+  if (market && slug !== market.slug && markets.some((m) => m.slug === slug)) pick(slug);
+});
 
 async function refresh() {
   if (!market) return;

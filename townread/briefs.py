@@ -16,7 +16,7 @@ from .verify import check_answer
 
 _s = {"type": "string"}
 def _obj(p): return {"type": "object", "properties": p, "required": list(p), "additionalProperties": False}
-SCHEMA = _obj({"briefs": {"type": "array", "items": _obj({"business": _s, "brief": _s, "review_id": _s, "quote": _s})}})
+SCHEMA = _obj({"briefs": {"type": "array", "items": _obj({"business": _s, "brief": _s, "review_id": _s, "quote": _s, "english": _s})}})
 RULES = ("\n\nBelow is a table made by counting, review by review, how often each thing is said about each business, compared with other "
          "businesses in the same city whose reviewers gave the same star ratings. 'more' means said more often than expected, 'less' means "
          "less often.\n\nWrite a brief for every business in the table, in the order of the table, for its owner to read.\n"
@@ -25,7 +25,8 @@ RULES = ("\n\nBelow is a table made by counting, review by review, how often eac
          "customers, and end with the one thing to fix or protect first. Use only the table and that business's own reviews. Do not state the "
          "numbers; say 'far more often' or 'about twice as often'. Do not mention other businesses by name.\n"
          "- review_id and quote: one quote from one of that business's own reviews that shows the most important point, copied exactly, "
-         "character for character, at most 200 characters, with the id of the review it is in.\n\nTable:\n")
+         "character for character, at most 200 characters, with the id of the review it is in.\n"
+         "- english: if the quote is not in English, a faithful English translation of it. Otherwise an empty string.\n\nTable:\n")
 
 
 def table(market: str) -> tuple[str, dict]:
@@ -56,6 +57,8 @@ def write(market: str, key: int | None = None, effort: str = "high") -> dict:
         if cid not in rows or cid in briefs:
             continue
         own = [e for e in p["evidence"] if index[e["review_id"]]["cid"] == cid]
+        if own and b.get("english", "").strip():
+            own[0]["english"] = b["english"].strip()
         briefs[cid] = {"brief": b["brief"], "evidence": own[:1]}
     stats = {"asked": len(rows), "written": len(briefs), "with_a_checked_quote": sum(1 for b in briefs.values() if b["evidence"]), "seconds": seconds,
              "cost_usd": cost_usd(usage), "usage": usage, "made_at": int(started)}

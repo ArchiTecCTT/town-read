@@ -5,11 +5,14 @@ is the number of reviews that pass, so it is a count, not the reader's estimate.
 import argparse, concurrent.futures as cf, json, random, re, threading, time, urllib.error, urllib.request
 
 from .ask import api_key, cost_usd, key_numbers, savant
+from .verify import resolver
 
 SNAP = "subq-snap-1.3"
 SNAP_PRICE = 0.04  # USD per 1M input tokens; output is not billed
 THRESHOLD = 0.5  # Snap thinks it more likely than not: the cut-off for finding every review that might say something
-SURE = 0.8       # the cut-off for counting. bench/counts.py: 86% of reviews counted at 0.5 hold, 93% at 0.8, and the totals come out closer to the judges'
+SURE = 0.8       # what the first look must give for a review to go on to the second
+TWICE = 0.7      # what the second, stricter look must give for the review to be counted. bench/doublecheck.py, 536 judged reviews from three
+                 # markets: 91% of the reviews that pass the first look hold, 97% of those that pass both, and 90% of the true ones are kept
 PER_MINUTE = 1000  # Snap allows 1,200 requests a minute per key; stay under it
 _pace, _next = threading.Lock(), {}
 
@@ -22,6 +25,8 @@ def wait_turn(key):
     time.sleep(max(0.0, at - time.monotonic()))
 ASK = ("Does this customer review meet the test? Answer yes only if the review itself says so; a review that is merely about the same "
        "business or topic does not count.\nTest: ")
+STRICT = ("Decide whether this customer review states the following. Answer yes only if the review says it in so many words, or describes it "
+          "happening to the reviewer. Answer no if the review merely fits the theme, if you would have to infer it, or if it says the opposite.\nStatement: ")
 
 
 def snap(review: str, tests: list[str], key: int | None = None, ask: str = ASK) -> tuple[list[float], int]:
@@ -99,6 +104,7 @@ def tally(answer: dict, index: dict, ids: list[str], probs: list[list[float]]) -
         per_city[index[i].get("city") or ""] = per_city.get(index[i].get("city") or "", 0) + 1
         per_business[index[i].get("cid")] = per_business.get(index[i].get("cid"), 0) + 1
     listed_total = counted_total = 0
+    resolve = resolver(index)
     for n, point in enumerate(points):
         business = (re.search(r"C\d{3,4}", point.get("business") or "") or [""])[0]
         business = point["business"] = business if business in per_business else ""
@@ -108,7 +114,7 @@ def tally(answer: dict, index: dict, ids: list[str], probs: list[list[float]]) -
         hits = [(i, p[n]) for i, p in zip(ids, probs) if p[n] >= SURE and inside(i)]
         passed = [i for i, _ in hits]
         asked = "support" in point
-        listed = {i.strip().strip("[]") for i in point.pop("support", [])} & set(index)
+        listed = {resolve(i) for i in point.pop("support", [])} & set(index)
         by_city: dict[str, int] = {}
         for i in passed:
             by_city[index[i].get("city") or ""] = by_city.get(index[i].get("city") or "", 0) + 1
@@ -128,7 +134,8 @@ def count_support(answer: dict, index: dict) -> dict:
     ids = sorted(i for i in index if index[i].get("kind") != "site")  # reviews only: a business's own website is not a customer
     started = time.time()
     probs, tokens = sweep([index[i]["text"] for i in ids], tests)
-    return tally(answer, index, ids, probs) | {"snap_tokens": tokens, "snap_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4), "snap_seconds": round(time.time() - started)}
+    first = tally(answer, index, ids, probs) | {"snap_tokens": tokens, "snap_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4), "snap_seconds": round(time.time() - started)}
+    return first | second_look(answer, index)
 
 
 _s, _i = {"type": "string"}, {"type": "integer"}
@@ -184,31 +191,66 @@ def revise(question: str, answer: dict, index: dict, key: int | None = None) -> 
     if not kept:  # nothing usable came back: keep the draft rather than show an empty answer
         return {"revised": False}
     removed = [{"title": p["title"], "reviews": p["counted"]["reviews"]} for n, p in enumerate(points) if n not in seen]
-    answer.update({"draft_headline": answer["headline"], "headline": new["headline"], "points": kept, "removed_points": removed})
+    answer.update({"draft_headline": answer["headline"], "headline": new["headline"], "points": kept,
+                   "removed_points": answer.get("removed_points", []) + removed})
     return {"revised": True, "points_removed": len(removed), "revise_seconds": seconds, "revise_cost_usd": cost_usd(usage)}
 
 
-def recount(answer: dict, index: dict) -> bool:
-    """Apply the current cut-off to an answer counted at a lower one, from the probabilities kept with it. True if anything changed."""
-    changed = False
-    for point in answer["points"]:
-        scores = point.get("support_scores")
-        if not scores or min(scores) >= SURE:
-            continue
-        hits = [(i, s) for i, s in zip(point["support_checked"], scores) if s >= SURE]
+TRANSLATION = _obj({"quotes": {"type": "array", "items": _obj({"number": _i, "english": _s})}})
+
+
+def translate(answer: dict, key: int | None = None) -> dict:
+    """Have Savant put the quotes that are not in English into English, so that anyone can follow the evidence.
+    The quote stays as the reviewer wrote it, and that is what was checked; the English is shown beside it as Savant's."""
+    quotes = [e for p in answer["points"] for e in p["evidence"]]
+    if not quotes:
+        return {"translated": 0}
+    content = ("Below are numbered quotes from customer reviews. For every quote that is not written entirely in English, give its number and a "
+               "faithful English translation of the whole quote: plain words, nothing added, nothing left out, the reviewer's tone kept. Leave out "
+               "the quotes that are already entirely in English.\n\n" + "\n".join(f"{n}. {e['quote']}" for n, e in enumerate(quotes, 1)))
+    new, usage, seconds, _ = savant(content, TRANSLATION, effort="low", key=key)
+    done = 0
+    for row in new["quotes"]:
+        n, english = row["number"] - 1, row["english"].strip()
+        if 0 <= n < len(quotes) and english and english.lower() != quotes[n]["quote"].strip().lower():
+            quotes[n]["english"] = english
+            done += 1
+    return {"translated": done, "translate_seconds": seconds}
+
+
+def second_look(answer: dict, index: dict) -> dict:
+    """Read every counted review once more, alone, under the stricter instruction, and count only the reviews that pass both times.
+    Each point keeps `support_strict`, the second look's probability for every review it still counts. Points that have it are left alone."""
+    points = [(n, p) for n, p in enumerate(answer["points"]) if "support_checked" in p and "support_strict" not in p]
+    by_review: dict[str, list[int]] = {}
+    for n, p in points:
+        for i, s in zip(p["support_checked"], p["support_scores"]):
+            if s >= SURE:
+                by_review.setdefault(i, []).append(n)
+    items, keys, started = sorted(by_review.items()), key_numbers() or [None], time.time()
+    test = lambda n: answer["points"][n].get("test") or f"{answer['points'][n]['title']}. {answer['points'][n]['detail']}"
+    with cf.ThreadPoolExecutor(60) as ex:
+        out = list(ex.map(lambda t: snap(index[t[1][0]]["text"], [test(n) for n in t[1][1]], keys[t[0] % len(keys)], STRICT), enumerate(items)))
+    strict = {(i, n): p for (i, ns), (ps, _) in zip(items, out) for n, p in zip(ns, ps)}
+    for n, p in points:
+        keep = [(i, s, strict[(i, n)]) for i, s in zip(p["support_checked"], p["support_scores"]) if strict.get((i, n), 0) >= TWICE]
         by_city: dict[str, int] = {}
-        for i, _ in hits:
+        for i, _, _ in keep:
             by_city[index[i].get("city") or ""] = by_city.get(index[i].get("city") or "", 0) + 1
-        point["counted"] |= {"reviews": len(hits), "by_city": by_city}
-        point["support_checked"], point["support_scores"] = [i for i, _ in hits], [s for _, s in hits]
-        if "draft" in point:  # the correction was written for the old counts: go back to the draft and correct again
+        p["counted"] |= {"reviews": len(keep), "by_city": by_city, "first_look": len(p["support_checked"])}
+        p["support_checked"], p["support_scores"], p["support_strict"] = [i for i, _, _ in keep], [s for _, s, _ in keep], [round(t, 2) for _, _, t in keep]
+    tokens = sum(n for _, n in out)
+    return {"support_counted": sum(p["counted"]["reviews"] for p in answer["points"] if "counted" in p), "second_look_reviews": len(items),
+            "second_look_seconds": round(time.time() - started), "second_look_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4)}
+
+
+def undo_correction(answer: dict) -> None:
+    """Put an answer back to Savant's draft wording, because its counts changed and the correction has to be written again."""
+    for point in answer["points"]:
+        if "draft" in point:
             point.update(point.pop("draft"))
-        changed = True
-    if changed:
-        answer["checks"]["support_counted"] = sum(p["counted"]["reviews"] for p in answer["points"])
-        answer["checks"].pop("revised", None)
-        answer["headline"] = answer.pop("draft_headline", answer["headline"])
-    return changed
+    answer["headline"] = answer.pop("draft_headline", answer["headline"])
+    answer["checks"].pop("revised", None)
 
 
 def audit_stored(market: str, answer_id: str, key: int | None = None, later=None) -> dict | None:
@@ -222,16 +264,21 @@ def audit_stored(market: str, answer_id: str, key: int | None = None, later=None
         return None
     index = json.loads((market_dir(market) / "index.json").read_text())
     counted = all("counted" in p for p in a["points"])
-    if counted and recount(a, index):
+    if counted and not all("support_strict" in p for p in a["points"]):  # counted before the second look existed
+        a["checks"] |= second_look(a, index)
+        undo_correction(a)
         put(path, json.dumps(a, ensure_ascii=False, indent=1))
-    if counted and "revised" in a["checks"]:
+    if counted and "revised" in a["checks"] and "translated" in a["checks"]:
         return None
-    if not counted:  # counted but not corrected means the correction was cut short: only that is done again
+    if not counted:  # counted but not corrected means the correction was cut short: only what is missing is done again
         a["checks"] |= count_support(a, index)
         put(path, json.dumps(a, ensure_ascii=False, indent=1))
 
     def correct():
-        a["checks"] |= revise(a["question"], a, index, key)
+        if "revised" not in a["checks"]:
+            a["checks"] |= revise(a["question"], a, index, key)
+        if "translated" not in a["checks"]:
+            a["checks"] |= translate(a, key)
         put(path, json.dumps(a, ensure_ascii=False, indent=1))
     later.submit(correct) if later else correct()
     return a["checks"]
@@ -256,7 +303,7 @@ if __name__ == "__main__":
                     c = audit_stored(slug, f.stem, keys[n % len(keys)], later)
                     if c:
                         did += 1; sent.add(f)
-                        print(f"{slug} {f.stem}: {c.get('support_counted')} reviews counted, Snap {c.get('snap_seconds')} s ${c.get('snap_cost_usd')}", flush=True)
+                        print(f"{slug} {f.stem}: {c.get('support_counted')} reviews counted, first look {c.get('snap_seconds')} s, second look {c.get('second_look_seconds')} s", flush=True)
             if time.time() >= until and not did:
                 break
             if not did:

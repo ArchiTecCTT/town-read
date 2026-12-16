@@ -4,7 +4,7 @@ For every point, two judges (Claude Sonnet 5.5 and Claude Opus 5.5) read a rando
 and a random sample of the ones it did not, against the point's own test. A review is settled when both judges agree;
 the rest are left out.
 
-  python -m bench.counts manila <answer id> [<answer id> ...]     # needs ANTHROPIC_API_KEY; writes data/experiments/counts_check.json
+  python -m bench.counts manila <answer id> [<answer id> ...]     # needs ANTHROPIC_API_KEY; writes data/experiments/counts_check_<market>.json
 """
 import concurrent.futures as cf, json, random, sys
 
@@ -42,7 +42,7 @@ def check(market, answer_id, index):
 if __name__ == "__main__":
     market, index = sys.argv[1], json.loads((market_dir(sys.argv[1]) / "index.json").read_text())
     results = [check(market, i, index) for i in sys.argv[2:]]
-    (DATA / "experiments/counts_check.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    (DATA / f"experiments/counts_check_{market}.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
     for r in results:
         print(r["question"])
         for p in r["points"]:

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 from . import DATA, ROOT, market_dir
 from .ask import answer_id, ask, key_numbers
 from .standing import standing, trend
+from .verify import quote_span
 
 WEB = ROOT / "web"
 ASKING: dict[tuple, dict] = {}  # questions still being read: (market, id) -> {question, started, chars, error}
@@ -19,6 +20,47 @@ _index: dict[str, tuple] = {}
 _standing: dict[str, tuple] = {}
 BUILDING: dict[str, dict] = {}  # markets being scraped and built: slug -> {request, step, started, error}
 NEW_MARKETS = False  # building a market spends scraping credit, so it is off unless the server is started with --new-markets
+ANONYMOUS = False    # for a public copy: businesses are shown as "Business 014", never by name
+_names: dict[str, tuple] = {}
+
+
+DOCTOR = re.compile(r"\b((?i:dr|dra|drh|doc|dok|doctor|dokter|doktor)\.?)[ \t]+[A-Z][\w'’-]+(?:[ \t]+[A-Z][\w'’-]+)?")
+
+
+def cleaner(names: dict[str, str]):
+    """A function that takes business and doctor names out of a text. `names` is id -> business name.
+    A distinctive name (three words or more) is replaced however it is cased; a short one only as it is written, so that
+    a clinic called "The Vet" does not turn every "the vet" in a review into a label."""
+    label = {n: f"Business {cid[1:]}" for cid, n in names.items() if n.strip()}
+    loose = {n.lower(): v for n, v in label.items() if len(n.split()) >= 3}
+    tight = {n: v for n, v in label.items() if n.lower() not in loose}
+    joined = lambda words: "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) or r"(?!)"
+    any_case, as_written = re.compile(joined(loose), re.I), re.compile(rf"(?<!\w)(?:{joined(tight)})(?!\w)")
+
+    def clean(text: str) -> str:
+        text = any_case.sub(lambda m: loose[m[0].lower()], text)
+        text = as_written.sub(lambda m: tight[m[0]], text)
+        return DOCTOR.sub(lambda m: m[1] + " [name]", text)
+    return clean
+
+
+def nameless(market):
+    """The cleaner for one market, rebuilt when its business list changes."""
+    stamp = (market_dir(market) / "businesses.json").stat().st_mtime
+    if _names.get(market, (None,))[0] != stamp:
+        _names[market] = (stamp, cleaner({cid: b["name"] for cid, b in businesses_of(market).items()}))
+    return _names[market][1]
+
+
+def hide_names(value, clean):
+    """The same payload with every string cleaned."""
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, list):
+        return [hide_names(v, clean) for v in value]
+    if isinstance(value, dict):
+        return {k: hide_names(v, clean) for k, v in value.items()}
+    return value
 
 
 def index_of(market):
@@ -46,8 +88,10 @@ def standing_of(market):
 def business(market, cid):
     facts, index, st = businesses_of(market)[cid], index_of(market), standing_of(market)
     peers = sum(1 for b in businesses_of(market).values() if b["city"] == facts["city"])
-    return {"cid": cid, **{k: facts[k] for k in ("name", "city", "area", "rating", "reviews_total", "read", "website")},
-            "findings": st["findings"], "peers": peers, "rows": st["by_business"].get(cid, [])}
+    briefs = market_dir(market) / "briefs.json"
+    brief = json.loads(briefs.read_text())["briefs"].get(cid) if briefs.exists() else None
+    return {"cid": cid, **{k: facts[k] for k in ("name", "city", "area", "rating", "reviews_total", "read")},
+            "findings": st["findings"], "peers": peers, "rows": st["by_business"].get(cid, []), "brief": brief}
 
 
 def answers_of(market):
@@ -64,6 +108,8 @@ def markets():
     for d in sorted((DATA / "markets").iterdir()):
         if all((d / f).exists() for f in ("corpus.txt", "index.json", "meta.json")):
             meta = json.loads((d / "meta.json").read_text())
+            if ANONYMOUS and meta.get("sites"):
+                continue  # a business's own website names it in every line
             read = [a["tokens_read"] for a in answers_of(d.name) if a["tokens_read"]]
             with LOCK:
                 asking = any(m == d.name for m, _ in ASKING)
@@ -74,7 +120,7 @@ def markets():
     with LOCK:
         out += [{"slug": slug, "kind": "Being built", "city": b["request"], "building": b["step"], "error": b["error"], "started": b["started"]}
                 for slug, b in BUILDING.items()]
-    return {"markets": out, "can_add": NEW_MARKETS, "now": time.time()}
+    return {"markets": out, "can_add": NEW_MARKETS and not ANONYMOUS, "now": time.time()}
 
 
 def build(request):
@@ -133,6 +179,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", ctype + ("; charset=utf-8" if "text" in ctype or "json" in ctype or "javascript" in ctype else ""))
         self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
 
+    def market_send(self, market, body):
+        """Send something about one market, with business names hidden when the server runs for the public."""
+        if ANONYMOUS:
+            clean = nameless(market)
+            body = hide_names(body, clean)
+            for point in body.get("points", []) if isinstance(body, dict) else []:
+                for e in point.get("evidence", []):  # the quote moved inside its review when names changed length: find it again
+                    if e.get("span") and e["review_id"] in index_of(market):
+                        e["span"] = quote_span(e["quote"], clean(index_of(market)[e["review_id"]]["text"]))
+            if isinstance(body, dict) and "area" in body:
+                body["area"] = None
+        return self.send(200, body)
+
     def do_GET(self):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
         try:
@@ -144,9 +203,9 @@ class Handler(BaseHTTPRequestHandler):
                     per_city[v.get("city") or ""] = per_city.get(v.get("city") or "", 0) + 1
                     if v.get("kind") == "site":
                         per_city[v.get("city") or ""] -= 1  # a website passage is not a review
-                return self.send(200, {"names": {v["cid"]: v["clinic"] for v in index.values()}, "reviews_by_city": per_city})
+                return self.market_send(q["market"], {"names": {v["cid"]: v["clinic"] for v in index.values()}, "reviews_by_city": per_city})
             if u.path == "/api/state":
-                return self.send(200, state(q["market"]))
+                return self.market_send(q["market"], state(q["market"])) if (market_dir(q["market"]) / "businesses.json").exists() else self.send(200, state(q["market"]))
             if u.path == "/api/answer":
                 folder = market_dir(q["market"]) / "answers"
                 p = folder / f"{q.get('id', '')}.json"
@@ -157,17 +216,17 @@ class Handler(BaseHTTPRequestHandler):
                     passed, _ = point.pop("support_checked", None), point.pop("support_scores", None)
                     if passed is not None and not point.get("business"):
                         point["trend"] = trend(passed, index)
-                return self.send(200, a)
+                return self.market_send(q["market"], a)
             if u.path == "/api/businesses":
                 st = standing_of(q["market"])
-                return self.send(200, {"findings": st["findings"], "list": [
+                return self.market_send(q["market"], {"findings": st["findings"], "list": [
                     {"cid": cid, **{k: b[k] for k in ("name", "city", "rating", "reviews_total", "read")}, "stands_out": len(st["by_business"].get(cid, []))}
                     for cid, b in businesses_of(q["market"]).items()]})
             if u.path == "/api/business":
-                return self.send(200, business(q["market"], q["cid"]))
+                return self.market_send(q["market"], business(q["market"], q["cid"]))
             if u.path == "/api/reviews":
                 index = index_of(q["market"])
-                return self.send(200, {i: index[i] for i in q.get("ids", "").split(",") if i in index})
+                return self.market_send(q["market"], {i: index[i] for i in q.get("ids", "").split(",") if i in index})
         except (KeyError, ValueError, FileNotFoundError):
             return self.send(404, {"error": "no such market"})
         f = (WEB / (u.path.lstrip("/") or "index.html")).resolve()
@@ -208,6 +267,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=4340); ap.add_argument("--effort", default="low")
     ap.add_argument("--new-markets", action="store_true", help="let the page build new markets, which spends scraping credit")
-    a = ap.parse_args(); EFFORT = a.effort; NEW_MARKETS = a.new_markets
+    ap.add_argument("--anonymous", action="store_true", help="show businesses as numbers, never by name, for a public copy")
+    a = ap.parse_args(); EFFORT = a.effort; NEW_MARKETS = a.new_markets; ANONYMOUS = a.anonymous
     print(f"Town Read on http://127.0.0.1:{a.port}")
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

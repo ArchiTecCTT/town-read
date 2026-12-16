@@ -9,6 +9,7 @@ import json, re
 
 from townread import DATA, market_dir
 from townread.outreach import CLAIM  # one claim, used by the benchmark and by the prospect list
+from townread.verify import resolver
 
 KEYWORDS = re.compile(r"(no one (answer|pick|respond|repl)|nobody (answer|pick|respond|repl)|(not|never|n't|don.t|doesn.t|didn.t|won.t) (even )?(answer|pick(ing)? up|respond|reply|replied|return(ed)? (my|our) call|call(ed)? (me |us )?back)|unanswered|no (reply|response|answer)|can.?t (be )?(reach|contact|get through|book)|cannot (be )?(reach|contact|book)|unreachable|hard to (reach|contact|book)|(phone|line|number|landline).{0,40}(busy|ringing|not working|unattended|off|dead)|hung up|hang up|binabaan|walang (sumasagot|sagot|reply)|hindi (sumasagot|sinasagot|nagrereply|ma-?contact|makontak)|di (sumasagot|sinasagot|nagrereply)|seen ?zone|left on (read|seen)|inbox.{0,30}(no|not)|messenger.{0,60}(no|not|never))", re.I)
 EXP = DATA / "experiments"
@@ -16,9 +17,9 @@ EXP = DATA / "experiments"
 
 def flags(run: dict, index: dict) -> set:
     """Every real review one Savant answer names, as evidence or as support."""
-    out = set()
+    out, resolve = set(), resolver(index)
     for p in run["points"]:
-        out |= {e.get("cited_as") or e["review_id"] for e in p.get("evidence", [])} | {i.strip().strip("[]") for i in p.get("support", [])}
+        out |= {resolve(e.get("cited_as") or e["review_id"]) for e in p.get("evidence", [])} | {resolve(i) for i in p.get("support", [])}
     return out & set(index)
 
 
@@ -34,6 +35,8 @@ def methods(index: dict) -> dict:
          "Savant, two reads merged": run("end-1") | run("end-3"),
          "Savant, four reads merged": run("end-1") | run("end-3") | run("first-1") | run("first-2"),
          "Snap reads every review": sweep}
+    from .second import two_looks
+    m["Snap reads every review, then each one it flags again, strictly"] = two_looks(snap, index, EXP / "reach_strict_manila.json")
     m["Savant, one read, then Snap checks each flag"] = m["Savant, one read"] & sweep
     m["Savant, four reads merged, then Snap checks each flag"] = m["Savant, four reads merged"] & sweep
     m["Savant, one read, merged with Snap reading every review"] = m["Savant, one read"] | sweep

@@ -74,8 +74,9 @@ def savant(content: str, schema: dict, effort: str = "high", key: int | None = N
         body["prompt_cache_key"] = cache_key
     req = urllib.request.Request("https://api.subq.ai/v1/chat/completions", data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + api_key(key), "Content-Type": "application/json"})
-    started, first, parts, usage = time.time(), None, [], {}
-    for attempt in range(12):
+    started, first, usage, unusable = time.time(), None, {}, 0
+    for attempt in range(60):
+        parts = []
         try:
             with urllib.request.urlopen(req, timeout=3600) as r:
                 for line in r:
@@ -91,14 +92,17 @@ def savant(content: str, schema: dict, effort: str = "high", key: int | None = N
                             parts.append(piece)
                             if on_progress:
                                 on_progress(sum(map(len, parts)))
-            break
+            return json.loads("".join(parts)), usage, round(time.time() - started), first and round(first)
+        except json.JSONDecodeError:
+            unusable += 1  # the stream ended with nothing, or part of an answer: ask again, twice at most
+            if unusable == 3:
+                raise RuntimeError("Savant ended its answer early three times in a row") from None
         except urllib.error.HTTPError as e:
             detail = e.read().decode()[:300]
-            if e.code == 429 and attempt < 11:  # over the per-minute token limit: nothing was charged, wait and send again
-                time.sleep(45)
+            if e.code == 429 and attempt < 59:  # the key is busy (per-minute or concurrent tokens): nothing was charged, wait and send again
+                time.sleep(30)
                 continue
             raise RuntimeError(f"Savant answered {e.code}: {detail}") from None
-    return json.loads("".join(parts)), usage, round(time.time() - started), first and round(first)
 
 
 def prompt(corpus: str, question: str, question_first: bool = False, list_support: bool = False) -> str:
@@ -125,9 +129,10 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
     path = folder / f"{out['id']}.json"
     put(path, json.dumps(out, ensure_ascii=False, indent=1))  # the read is saved before the count, so a failed count never loses it
     if audit:
-        from .audit import count_support, revise
+        from .audit import count_support, revise, translate
         out["checks"] |= count_support(out, index)
         out["checks"] |= revise(question, out, index, key)
+        out["checks"] |= translate(out, key)
         put(path, json.dumps(out, ensure_ascii=False, indent=1))
     return out
 

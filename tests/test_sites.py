@@ -69,3 +69,24 @@ def test_prospects_count_only_reviews_that_pass_and_rank_the_most_first(data):
         cid = next(c for c, b in biz.items() if b["name"] == r["name"])
         mine = [i for i, p in probs.items() if index[i]["cid"] == cid and p >= o.THRESHOLD]
         assert r["say_unreachable"] == len(mine) and r["latest"] == max((index[i]["when"] for i in mine), default="")
+
+
+word = st.text(alphabet="abcdefghij", min_size=2, max_size=6)
+business_name = st.lists(word, min_size=1, max_size=4).map(lambda w: " ".join(x.capitalize() for x in w))
+
+
+@given(st.lists(business_name, min_size=1, max_size=5, unique_by=str.lower), st.lists(st.text(alphabet="klmnop ", max_size=12), max_size=6), st.data())
+def test_no_business_name_survives_in_a_public_copy(names, filler, data):
+    """Whatever the payload, once names are hidden no business name is left in it as it is written, a distinctive name is gone
+    however it is cased, and a doctor's name after a title is gone too."""
+    import json
+    from townread.server import cleaner, hide_names
+    clean = cleaner({f"C{k:03d}": n for k, n in enumerate(names)})
+    shouted = [n.upper() for n in names if len(n.split()) >= 3]
+    parts = [data.draw(st.sampled_from(names + filler + shouted + ["Dr. Kalim Nopo said", "doc Mopa"])) for _ in range(data.draw(st.integers(0, 8)))]
+    payload = {"name": names[0], "a": " | ".join(parts), "b": [{"clinic": p, "n": 3} for p in parts], "d": None}
+    out = json.dumps(hide_names(payload, clean))
+    assert not any(__import__("re").search(rf"(?<!\w){n}(?!\w)", out) for n in names)
+    assert not any(n.lower() in out.lower() for n in names if len(n.split()) >= 3)
+    assert "Kalim" not in out and "Mopa" not in out
+    assert hide_names(payload, lambda t: t) == payload
