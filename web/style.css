@@ -12,7 +12,7 @@
   --mark: rgba(142, 163, 220, 0.22);
   --warn: #d7a466;
   --head: "Bricolage Grotesque", "Hanken Grotesk", system-ui, sans-serif;
-  --body: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --body: "Hanken Grotesk", "Noto Sans Thai", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
 html, body { height: 100%; }

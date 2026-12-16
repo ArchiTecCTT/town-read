@@ -209,7 +209,7 @@ async function drawBusiness() {
   const cid = business;
   const b = await get(api("business", `&cid=${cid}`));
   const cited = b.brief ? b.brief.evidence : [];
-  const have = await known([...b.rows.flatMap((r) => r.reviews), ...cited.map((e) => e.review_id)]);
+  const have = await known([...b.rows.flatMap((r) => r.reviews), ...cited.map((e) => e.review_id), ...b.moves.map((m) => m.review_id)]);
   if (cid !== business || slug !== market.slug || view !== "businesses") return;
   shown = key;
   const meta = el("p", "meta", [several() ? b.city : b.area, b.rating && `Google rating ${b.rating} from ${num(b.reviews_total)} reviews`, `${num(b.read)} read here`,
@@ -221,7 +221,7 @@ async function drawBusiness() {
     quotes.append(...cited.map((e) => quoteRow(e, have[e.review_id], e.quote.replace(/^["“]|["”]$/g, ""), true)));
     if (cited.length) nodes.push(quotes);
   }
-  if (!b.rows.length) nodes.push(el("p", "waiting", "Nothing sets this business apart from the others on the findings compared so far."));
+  if (!b.rows.length && !b.moves.length) nodes.push(el("p", "waiting", "Nothing sets this business apart from the others on the findings compared so far."));
   for (const [title, mine] of GROUPS) {
     const rows = b.rows.filter(mine);
     if (!rows.length) continue;
@@ -234,6 +234,24 @@ async function drawBusiness() {
       art.append(left, quotes); points.append(art);
     }
     nodes.push(el("h3", "group", title), points);
+  }
+  // Customers who say which other business they came from or went to: Snap finds the reviews, Savant works out who the other business is.
+  const ways = [["Came here from another business", b.moves.filter((m) => m.to === cid), "from"], ["Left for another business", b.moves.filter((m) => m.from === cid), "to"]];
+  if (b.moves.length) {
+    const points = el("div", "points");
+    for (const [title, moves, other] of ways) {
+      if (!moves.length) continue;
+      const art = el("article", "point"), left = el("div"), quotes = el("ul", "quotes");
+      left.append(el("h2", null, title), el("p", "count", `${num(moves.length)} ${moves.length === 1 ? "review names" : "reviews name"} the other business`),
+        el("p", "detail", [...new Set(moves.map((m) => named(m[other])))].join(" · ")));
+      for (const m of moves) {
+        const row = quoteRow(m, have[m.review_id], m.quote.replace(/^["“]|["”]$/g, ""), true);
+        row.querySelector(".s").prepend(`${other === "from" ? "Came from" : "Went to"} ${named(m[other])} · ${m.why} · `);
+        quotes.append(row);
+      }
+      art.append(left, quotes); points.append(art);
+    }
+    nodes.push(el("h3", "group", "Customers who moved"), points);
   }
   swap(nodes);
 }

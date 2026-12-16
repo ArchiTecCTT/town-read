@@ -13,6 +13,7 @@ THRESHOLD = 0.5  # Snap thinks it more likely than not: the cut-off for finding 
 SURE = 0.8       # what the first look must give for a review to go on to the second
 TWICE = 0.7      # what the second, stricter look must give for the review to be counted. bench/doublecheck.py, 536 judged reviews from three
                  # markets: 91% of the reviews that pass the first look hold, 97% of those that pass both, and 90% of the true ones are kept
+BUSY = 30 * 60   # seconds an answer stays its asker's to count before a counter running beside it may take it
 PER_MINUTE = 1000  # Snap allows 1,200 requests a minute per key; stay under it
 _pace, _next = threading.Lock(), {}
 
@@ -261,6 +262,8 @@ def audit_stored(market: str, answer_id: str, key: int | None = None, later=None
     path = market_dir(market) / "answers" / f"{answer_id}.json"
     a = json.loads(path.read_text())
     if not a["points"] or not all(p.get("test") for p in a["points"]):
+        return None
+    if time.time() - a.get("auditing", 0) < BUSY:  # whoever asked is counting it now; if they died, it is ours once the mark is old
         return None
     index = json.loads((market_dir(market) / "index.json").read_text())
     counted = all("counted" in p for p in a["points"])

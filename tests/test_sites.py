@@ -89,4 +89,18 @@ def test_no_business_name_survives_in_a_public_copy(names, filler, data):
     assert not any(__import__("re").search(rf"(?<!\w){n}(?!\w)", out) for n in names)
     assert not any(n.lower() in out.lower() for n in names if len(n.split()) >= 3)
     assert "Kalim" not in out and "Mopa" not in out
+    # a word of a name that fewer than three names share is gone wherever it stands with its capital, unless it is a place to keep
+    shared = lambda w: sum(w.lower() in n.lower().split() for n in names)
+    assert not any(__import__("re").search(rf"(?<!\w){w}(?!\w)", out) for n in names for w in n.split() if len(w) >= 4 and shared(w) < 3)
+    kept = cleaner({"C001": "Mossy Vets Hanoi"}, frozenset({"hanoi"}))("Mossy Vets Hanoi is in Hanoi, Mossy said")
+    assert "Hanoi" in kept and "Mossy" not in kept
     assert hide_names(payload, lambda t: t) == payload
+
+
+def test_an_ordinary_word_in_a_business_name_stays_in_the_text():
+    from townread.server import cleaner, ordinary_words
+    reviews = "the emergency vet saved him. " * 25 + "Emergency care at Tamberly was fast. Tamberly is great. " * 3
+    keep = ordinary_words(reviews)
+    assert "emergency" in keep and "tamberly" not in keep
+    clean = cleaner({"C001": "Tamberly Emergency Vet", "C002": "Fernhollow Animal Clinic"}, frozenset(keep))
+    assert clean("Emergency access matters. I went to Tamberly.") == "Emergency access matters. I went to [business]."

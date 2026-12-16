@@ -182,3 +182,34 @@ def test_a_translation_never_changes_the_evidence(quotes, data):
     given_for = {r["number"] - 1 for r in rows if r["english"].strip()}
     assert all(n in given_for and e["english"].strip() for n, e in enumerate(evidence) if "english" in e)
     assert out["translated"] <= len(quotes) or len(rows) > len(quotes)
+
+
+@given(st.integers(0, 4 * 3600))
+def test_a_counter_leaves_an_answer_its_asker_is_still_counting(age):
+    """Two processes never count the same answer at once: one being counted by whoever asked is skipped until its mark is old."""
+    import json, pathlib, tempfile, time, townread
+    from townread import audit
+    home = pathlib.Path(tempfile.mkdtemp())
+    (home / "markets" / "m" / "answers").mkdir(parents=True)
+    (home / "markets" / "m" / "index.json").write_text(json.dumps({"C001-R01": {"cid": "C001", "city": "A", "text": "x"}}))
+    answer = {"question": "q", "checks": {}, "auditing": int(time.time()) - age, "points": [{"title": "t", "detail": "d", "test": "The reviewer says x", "evidence": []}]}
+    (home / "markets" / "m" / "answers" / "a.json").write_text(json.dumps(answer))
+    old, real, started = townread.DATA, audit.count_support, []
+    townread.DATA, audit.count_support = home, lambda a, index: (started.append(1), 1 / 0)[1]
+    try:
+        audit.audit_stored("m", "a")
+    except ZeroDivisionError:
+        pass
+    finally:
+        townread.DATA, audit.count_support = old, real
+    assert bool(started) == (age >= audit.BUSY)
+
+
+@given(st.integers(0, 2000), st.integers(1, 300))
+def test_briefs_are_asked_for_in_even_shares_that_cover_every_business_once(n, most):
+    from townread.briefs import shares
+    cids = [f"C{k:04d}" for k in range(n)]
+    parts = shares(cids, most)
+    assert [c for part in parts for c in part] == cids
+    assert all(0 < len(part) <= most for part in parts)
+    assert not parts or max(map(len, parts)) - min(map(len, parts)) <= len(parts)  # even, so no answer is much longer than another

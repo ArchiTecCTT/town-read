@@ -124,6 +124,8 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
     checks = check_answer(answer, index)
     out = {"id": name or answer_id(question, effort), "question": question, "effort": effort, "asked_at": int(started), "seconds": seconds,
            "first_token_seconds": first, "usage": usage, "cost_usd": cost_usd(usage), "checks": checks, **answer}
+    if audit:
+        out["auditing"] = int(time.time())  # so that a counter running beside this one leaves the answer to us
     folder = out_dir or home / "answers"
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{out['id']}.json"
@@ -133,6 +135,7 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
         out["checks"] |= count_support(out, index)
         out["checks"] |= revise(question, out, index, key)
         out["checks"] |= translate(out, key)
+        del out["auditing"]
         put(path, json.dumps(out, ensure_ascii=False, indent=1))
     return out
 

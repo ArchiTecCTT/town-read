@@ -2,7 +2,7 @@
 
   python -m townread.server [--port 4340] [--effort low]
 """
-import argparse, itertools, json, mimetypes, re, threading, time
+import argparse, collections, itertools, json, mimetypes, re, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -27,28 +27,46 @@ _names: dict[str, tuple] = {}
 DOCTOR = re.compile(r"\b((?i:dr|dra|drh|doc|dok|doctor|dokter|doktor)\.?)[ \t]+[A-Z][\w'’-]+(?:[ \t]+[A-Z][\w'’-]+)?")
 
 
-def cleaner(names: dict[str, str]):
+def cleaner(names: dict[str, str], keep: frozenset = frozenset()):
     """A function that takes business and doctor names out of a text. `names` is id -> business name.
-    A distinctive name (three words or more) is replaced however it is cased; a short one only as it is written, so that
-    a clinic called "The Vet" does not turn every "the vet" in a review into a label."""
+    A distinctive full name (three words or more) is replaced however it is cased, and a short one only as it is written, so that
+    a clinic called "The Vet" does not turn every "the vet" in a review into a label. Reviewers rarely write the full name, so each
+    capitalised word of a name that few other names share ("Tamberly", "Quillby") goes too, wherever it is written with its capital.
+    `keep` holds lower-case words that must stay, such as the names of the cities."""
     label = {n: f"Business {cid[1:]}" for cid, n in names.items() if n.strip()}
     loose = {n.lower(): v for n, v in label.items() if len(n.split()) >= 3}
     tight = {n: v for n, v in label.items() if n.lower() not in loose}
-    joined = lambda words: "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)) or r"(?!)"
+    words = lambda n: re.findall(r"[^\W\d_]{4,}|\b[A-Z]{3}\b", re.split(r"\s[-–|@]|\(", n)[0])  # the name proper, before a branch or a tagline
+    shared = collections.Counter(w.lower() for n in label for w in set(words(n)))
+    common = {w for w, k in shared.items() if k >= max(3, 0.08 * len(label))} | set(keep) | {"business"}
+    own = {w for n in label for w in words(n) if w[0].isupper() and w.lower() not in common}
+    joined = lambda group: "|".join(re.escape(w) for w in sorted(group, key=len, reverse=True)) or r"(?!)"
     any_case, as_written = re.compile(joined(loose), re.I), re.compile(rf"(?<!\w)(?:{joined(tight)})(?!\w)")
+    part, run = re.compile(rf"(?<!\w)(?:{joined(own)})(?!\w)"), re.compile(r"\[business\](?:[ \t]+\[business\])+")
 
     def clean(text: str) -> str:
         text = any_case.sub(lambda m: loose[m[0].lower()], text)
         text = as_written.sub(lambda m: tight[m[0]], text)
+        text = run.sub("[business]", part.sub("[business]", text))
         return DOCTOR.sub(lambda m: m[1] + " [name]", text)
     return clean
+
+
+def ordinary_words(text: str) -> set[str]:
+    """Words reviewers write in lower case often, and far more often than with a capital: "emergency", "care", "family". A business
+    name may hold one, but taking it out of every sentence would hide nothing and garble the text."""
+    low = collections.Counter(re.findall(r"(?<!\w)[a-z]{4,}(?!\w)", text))
+    capital = collections.Counter(w.lower() for w in re.findall(r"(?<!\w)[A-Z][a-z]{3,}(?!\w)", text))
+    return {w for w, k in low.items() if k >= 20 and k >= 3 * capital[w]}
 
 
 def nameless(market):
     """The cleaner for one market, rebuilt when its business list changes."""
     stamp = (market_dir(market) / "businesses.json").stat().st_mtime
     if _names.get(market, (None,))[0] != stamp:
-        _names[market] = (stamp, cleaner({cid: b["name"] for cid, b in businesses_of(market).items()}))
+        places = " ".join(f"{b['city']} {b.get('area') or ''}" for b in businesses_of(market).values())
+        keep = set(re.findall(r"[^\W\d_]+", places.lower())) | ordinary_words(" ".join(r["text"] for r in index_of(market).values()))
+        _names[market] = (stamp, cleaner({cid: b["name"] for cid, b in businesses_of(market).items()}, frozenset(keep)))
     return _names[market][1]
 
 
@@ -88,10 +106,11 @@ def standing_of(market):
 def business(market, cid):
     facts, index, st = businesses_of(market)[cid], index_of(market), standing_of(market)
     peers = sum(1 for b in businesses_of(market).values() if b["city"] == facts["city"])
-    briefs = market_dir(market) / "briefs.json"
+    briefs, moved = market_dir(market) / "briefs.json", market_dir(market) / "moves.json"
     brief = json.loads(briefs.read_text())["briefs"].get(cid) if briefs.exists() else None
+    moves = [m for m in json.loads(moved.read_text())["moves"] if cid in (m["from"], m["to"])] if moved.exists() else []
     return {"cid": cid, **{k: facts[k] for k in ("name", "city", "area", "rating", "reviews_total", "read")},
-            "findings": st["findings"], "peers": peers, "rows": st["by_business"].get(cid, []), "brief": brief}
+            "findings": st["findings"], "peers": peers, "rows": st["by_business"].get(cid, []), "brief": brief, "moves": moves}
 
 
 def answers_of(market):
@@ -184,10 +203,10 @@ class Handler(BaseHTTPRequestHandler):
         if ANONYMOUS:
             clean = nameless(market)
             body = hide_names(body, clean)
-            for point in body.get("points", []) if isinstance(body, dict) else []:
-                for e in point.get("evidence", []):  # the quote moved inside its review when names changed length: find it again
-                    if e.get("span") and e["review_id"] in index_of(market):
-                        e["span"] = quote_span(e["quote"], clean(index_of(market)[e["review_id"]]["text"]))
+            shown = isinstance(body, dict) and [e for point in body.get("points", []) for e in point.get("evidence", [])] + body.get("moves", [])
+            for e in shown or []:  # the quote moved inside its review when names changed length: find it again
+                if e.get("span") and e["review_id"] in index_of(market):
+                    e["span"] = quote_span(e["quote"], clean(index_of(market)[e["review_id"]]["text"]))
             if isinstance(body, dict) and "area" in body:
                 body["area"] = None
         return self.send(200, body)
