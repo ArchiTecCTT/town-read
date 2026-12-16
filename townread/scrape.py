@@ -37,28 +37,31 @@ def entities(r):
 
 
 def find(kinds, areas, country, match):
-    """Every matching business the searches return, once each, by Google place id."""
+    """Every matching business the searches return, once each, by Google place id. With no `match`, everything found is kept."""
     places = {}
     queries = [f"{k} {a}" for a in areas for k in kinds]
     with cf.ThreadPoolExecutor(8) as ex:
         for rows in ex.map(lambda q: entities(nimble("google_maps_search", {"query": q, "country": country})), queries):
             for x in rows:
                 cats = " ".join(x.get("business_category") or []).lower() if isinstance(x.get("business_category"), list) else str(x.get("business_category")).lower()
-                if x.get("place_id") and any(m in cats for m in match) and (x.get("country") or country) == country:
+                if x.get("place_id") and (not match or any(m in cats for m in match)) and (x.get("country") or country) == country:
                     info = x.get("place_information")
                     places.setdefault(x["place_id"], {k: x.get(k) for k in ("title", "address", "city", "phone_number", "rating", "number_of_reviews", "place_id")}
                                       | {"website": info.get("website_url") if isinstance(info, dict) else None})
     return list(places.values())
 
 
-def reviews(places):
-    got = {}
+def reviews(places, on_progress=None):
+    got, done = {}, 0
     jobs = [(p["place_id"], s) for p in places for s in SORTS]
     def one(job):
         pid, sort = job
         return pid, sort, entities(nimble("google_maps_reviews", {"place_id": pid, "sort": sort, "num_results": 20}))
     with cf.ThreadPoolExecutor(10) as ex:
         for pid, sort, rows in ex.map(one, jobs):
+            done += 1
+            if on_progress:
+                on_progress(done, len(jobs))
             for r in rows:
                 if r.get("review_id"):
                     got.setdefault(pid, {}).setdefault(r["review_id"], {**r, "sort": sort})

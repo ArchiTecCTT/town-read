@@ -13,12 +13,21 @@
 <body>
 <header class="bar">
   <span class="name">Town Read</span>
-  <div class="markets" id="markets" role="group" aria-label="Market"></div>
+  <div class="where">
+    <select id="market" aria-label="Market"></select>
+    <button type="button" id="add" aria-label="New market" hidden>
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+  </div>
   <span class="facts" id="facts"></span>
 </header>
 <main class="split">
-  <nav class="asked" aria-label="Questions asked">
-    <h2>Questions</h2>
+  <nav class="asked" aria-label="Questions and businesses">
+    <div class="seg" id="views" role="group" aria-label="Show">
+      <button type="button" data-view="questions" aria-pressed="true">Questions</button>
+      <button type="button" data-view="businesses" aria-pressed="false">Businesses</button>
+    </div>
+    <input id="filter" type="search" autocomplete="off" placeholder="Find a business" aria-label="Find a business" hidden>
     <ol id="list"></ol>
   </nav>
   <section class="pane">
@@ -43,6 +52,22 @@
     </button>
   </header>
   <p id="review-text"></p>
+</dialog>
+<dialog id="new" aria-labelledby="new-title">
+  <header>
+    <div><h3 id="new-title">New market</h3></div>
+    <button type="button" id="new-close" aria-label="Close">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <form id="new-form">
+    <label for="new-request">A kind of business and a city</label>
+    <div class="row">
+      <input id="new-request" type="text" autocomplete="off" maxlength="120" placeholder="Dentists in Austin">
+      <button type="submit">Build</button>
+    </div>
+    <p class="problem" id="new-problem" role="alert" hidden></p>
+  </form>
 </dialog>
 <script src="app.js"></script>
 </body>

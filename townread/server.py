@@ -2,12 +2,13 @@
 
   python -m townread.server [--port 4340] [--effort low]
 """
-import argparse, itertools, json, mimetypes, threading, time
+import argparse, itertools, json, mimetypes, re, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import DATA, ROOT, market_dir
 from .ask import answer_id, ask, key_numbers
+from .standing import standing, trend
 
 WEB = ROOT / "web"
 ASKING: dict[tuple, dict] = {}  # questions still being read: (market, id) -> {question, started, chars, error}
@@ -15,6 +16,9 @@ LOCK = threading.Lock()
 EFFORT = "low"
 KEYS = itertools.cycle(key_numbers() or [None])  # spread questions over the keys, so two big reads don't share one limit
 _index: dict[str, tuple] = {}
+_standing: dict[str, tuple] = {}
+BUILDING: dict[str, dict] = {}  # markets being scraped and built: slug -> {request, step, started, error}
+NEW_MARKETS = False  # building a market spends scraping credit, so it is off unless the server is started with --new-markets
 
 
 def index_of(market):
@@ -24,6 +28,26 @@ def index_of(market):
     if _index.get(market, (None,))[0] != stamp:
         _index[market] = (stamp, json.loads(p.read_text()))
     return _index[market][1]
+
+
+def businesses_of(market):
+    return json.loads((market_dir(market) / "businesses.json").read_text())
+
+
+def standing_of(market):
+    """Where each business stands on every counted finding, worked out again only when the market's answers change."""
+    files = sorted((market_dir(market) / "answers").glob("*.json"))
+    stamp = tuple((f.name, f.stat().st_mtime) for f in files)
+    if _standing.get(market, (None,))[0] != stamp:
+        _standing[market] = (stamp, standing([json.loads(f.read_text()) for f in files], index_of(market)))
+    return _standing[market][1]
+
+
+def business(market, cid):
+    facts, index, st = businesses_of(market)[cid], index_of(market), standing_of(market)
+    peers = sum(1 for b in businesses_of(market).values() if b["city"] == facts["city"])
+    return {"cid": cid, **{k: facts[k] for k in ("name", "city", "area", "rating", "reviews_total", "read", "website")},
+            "findings": st["findings"], "peers": peers, "rows": st["by_business"].get(cid, [])}
 
 
 def answers_of(market):
@@ -46,7 +70,36 @@ def markets():
             if not read and not asking:
                 continue  # nothing to show yet: it appears once its first question is answered
             out.append({"slug": d.name, **meta, "tokens": max(read) if read else meta.get("tokens_estimate"), "answers": len(read)})
-    return sorted(out, key=lambda m: -m["businesses"])
+    out.sort(key=lambda m: (m["kind"], -m["businesses"]))
+    with LOCK:
+        out += [{"slug": slug, "kind": "Being built", "city": b["request"], "building": b["step"], "error": b["error"], "started": b["started"]}
+                for slug, b in BUILDING.items()]
+    return {"markets": out, "can_add": NEW_MARKETS, "now": time.time()}
+
+
+def build(request):
+    """Start building a market from one line of text. Returns its slug straight away; the work goes on in the background."""
+    from .newmarket import create
+    base = re.sub(r"[^a-z0-9]+", "-", request.lower()).strip("-")[:34].strip("-") or "market"
+    with LOCK:
+        slug, n = base, 1
+        while slug in BUILDING or market_dir(slug).exists():
+            n += 1
+            slug = f"{base}-{n}"
+        job = BUILDING[slug] = {"request": request, "step": "Planning the search", "started": time.time(), "error": None}
+
+    def work():
+        try:
+            _, plan = create(request, lambda text: job.__setitem__("step", text), key=next(KEYS), slug=slug)
+            for q in plan["questions"][:2]:
+                start(slug, " ".join(q.split())[:400])
+            with LOCK:
+                BUILDING.pop(slug, None)
+        except Exception as e:  # shown on the page in place of the market
+            job["error"] = str(e)[:300]
+
+    threading.Thread(target=work, daemon=True).start()
+    return slug
 
 
 def state(market):
@@ -89,14 +142,29 @@ class Handler(BaseHTTPRequestHandler):
                 index, per_city = index_of(q["market"]), {}
                 for v in index.values():
                     per_city[v.get("city") or ""] = per_city.get(v.get("city") or "", 0) + 1
+                    if v.get("kind") == "site":
+                        per_city[v.get("city") or ""] -= 1  # a website passage is not a review
                 return self.send(200, {"names": {v["cid"]: v["clinic"] for v in index.values()}, "reviews_by_city": per_city})
             if u.path == "/api/state":
                 return self.send(200, state(q["market"]))
             if u.path == "/api/answer":
                 folder = market_dir(q["market"]) / "answers"
                 p = folder / f"{q.get('id', '')}.json"
-                ok = p.resolve().parent == folder.resolve() and p.exists()
-                return self.send(200, json.loads(p.read_text())) if ok else self.send(404, {"error": "no such answer"})
+                if p.resolve().parent != folder.resolve() or not p.exists():
+                    return self.send(404, {"error": "no such answer"})
+                a, index = json.loads(p.read_text()), index_of(q["market"])
+                for point in a["points"]:  # the ids and scores behind a count stay on the server; the page gets the trend they imply
+                    passed, _ = point.pop("support_checked", None), point.pop("support_scores", None)
+                    if passed is not None and not point.get("business"):
+                        point["trend"] = trend(passed, index)
+                return self.send(200, a)
+            if u.path == "/api/businesses":
+                st = standing_of(q["market"])
+                return self.send(200, {"findings": st["findings"], "list": [
+                    {"cid": cid, **{k: b[k] for k in ("name", "city", "rating", "reviews_total", "read")}, "stands_out": len(st["by_business"].get(cid, []))}
+                    for cid, b in businesses_of(q["market"]).items()]})
+            if u.path == "/api/business":
+                return self.send(200, business(q["market"], q["cid"]))
             if u.path == "/api/reviews":
                 index = index_of(q["market"])
                 return self.send(200, {i: index[i] for i in q.get("ids", "").split(",") if i in index})
@@ -108,9 +176,22 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/ask":
+        path = urlparse(self.path).path
+        if path not in ("/api/ask", "/api/market"):
             return self.send(404, {"error": "not found"})
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if path == "/api/market":
+            request = " ".join(str(body.get("request", "")).split())[:120]
+            if not NEW_MARKETS:
+                return self.send(403, {"error": "New markets are switched off here."})
+            if body.get("dismiss"):  # clear a market that failed to build
+                with LOCK:
+                    if (BUILDING.get(body["dismiss"]) or {}).get("error"):
+                        BUILDING.pop(body["dismiss"])
+                return self.send(200, {})
+            if len(request) < 6:
+                return self.send(400, {"error": "Name a kind of business and a city, like: dentists in Austin."})
+            return self.send(200, {"slug": build(request)})
         question = " ".join(str(body.get("question", "")).split())[:400]
         if len(question) < 8:
             return self.send(400, {"error": "Ask a full question."})
@@ -126,6 +207,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=4340); ap.add_argument("--effort", default="low")
-    a = ap.parse_args(); EFFORT = a.effort
+    ap.add_argument("--new-markets", action="store_true", help="let the page build new markets, which spends scraping credit")
+    a = ap.parse_args(); EFFORT = a.effort; NEW_MARKETS = a.new_markets
     print(f"Town Read on http://127.0.0.1:{a.port}")
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

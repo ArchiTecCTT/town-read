@@ -15,11 +15,18 @@ INTRO = ("Below are public Google reviews of businesses of one kind, grouped by 
 RULES = ("\n\nAnswer the question below using only these reviews.\n"
          "- headline: the answer in one plain sentence.\n"
          "- points: up to 8, most important first. Each has a short title, one or two plain sentences of detail, 3 to 6 pieces of evidence, "
-         "and a test.\n"
+         "a test, a city and a business.\n"
+         "- Make each point one theme that every review can be checked against, so that cities and businesses can be compared on it. Make a point "
+         "about a single city or a single business only when the question asks for that or the thing is found there alone.\n"
          "- evidence: a review id and a quote copied from that review exactly, character for character, at most 200 characters. Never write a quote "
          "from memory or join two passages. Copy the review id from the start of the same line the quote is on.\n"
-         "- test: one sentence saying what a single review must say to count as support for the point, so that someone reading one review alone "
-         "could answer yes or no. It must make sense without the other points and must not name a business or a city.\n"
+         "- test: one sentence, starting with 'The reviewer says', stating the single thing a review must say to count as support for the point, "
+         "so that someone reading one review alone could answer yes or no. It must be specific to the point: a review that passes is evidence for "
+         "this point in particular, not merely a good or a bad review. One condition only: never join two different things with 'and' or 'or'; if "
+         "the point covers two, test for the main one. It must make sense without the other points and must not name a business or a city.\n"
+         "- city: when the reviews cover several cities and the point is about one of them, that city's name exactly as in its heading. Otherwise "
+         "an empty string.\n"
+         "- business: when the point is about exactly one business, that business's id, like C012. Otherwise an empty string.\n"
          "- When a point is about particular businesses, name them in the detail by name, never by id alone.\n"
          "- When the reviews cover several cities and the cities differ on a point, say how, and draw the evidence from more than one city.\n\n"
          "Question: ")
@@ -30,7 +37,7 @@ _s = {"type": "string"}
 def _obj(p): return {"type": "object", "properties": p, "required": list(p), "additionalProperties": False}
 def _arr(x): return {"type": "array", "items": x}
 def schema(list_support: bool = False):
-    point = {"title": _s, "detail": _s, "evidence": _arr(_obj({"review_id": _s, "quote": _s})), "test": _s}
+    point = {"title": _s, "detail": _s, "evidence": _arr(_obj({"review_id": _s, "quote": _s})), "test": _s, "city": _s, "business": _s}
     return _obj({"headline": _s, "points": _arr(_obj(point | ({"support": _arr(_s)} if list_support else {})))})
 
 

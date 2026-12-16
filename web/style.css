@@ -23,20 +23,32 @@ button, input { font: inherit; color: inherit; }
 .bar { flex: none; height: 48px; padding: 0 24px; background: var(--bar); border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 24px; }
 .name { font: 600 15px var(--head); letter-spacing: 0.01em; }
 .facts { justify-self: end; min-width: 0; max-width: 100%; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.markets { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 10px; }
-.markets button { background: none; border: 0; height: 26px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
-.markets button:hover { color: var(--text); }
-.markets button[aria-pressed="true"] { background: rgba(214, 210, 202, 0.1); color: var(--text); }
+.where { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.where select { appearance: none; min-width: 220px; max-width: 46vw; height: 32px; padding: 0 34px 0 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); font-size: 13px; cursor: pointer; text-overflow: ellipsis;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5' fill='none' stroke='%239d988f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center / 16px; transition: border-color 0.15s ease; }
+.where select:hover { border-color: rgba(214, 210, 202, 0.22); }
+.where select option, .where select optgroup { background: var(--side); color: var(--text); }
+.where button { flex: none; width: 32px; height: 32px; border-radius: 10px; border: 1px solid var(--line); background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: border-color 0.15s ease, color 0.15s ease; }
+.where button:hover { color: var(--text); border-color: rgba(214, 210, 202, 0.22); }
+.where button[hidden] { display: none; }
+.seg { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 10px; }
+.seg button { flex: 1; background: none; border: 0; height: 26px; padding: 0 12px; border-radius: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; cursor: pointer; transition: background-color 0.15s ease, color 0.15s ease; }
+.seg button:hover { color: var(--text); }
+.seg button[aria-pressed="true"] { background: rgba(214, 210, 202, 0.1); color: var(--text); }
 
 .split { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px 1fr; }
 .asked { background: var(--side); border-right: 1px solid var(--line); min-height: 0; display: flex; flex-direction: column; }
-.asked h2 { margin: 0; padding: 18px 24px 10px; font: 600 13px var(--body); color: var(--text); }
+.asked .seg { flex: none; margin: 14px 24px 8px; }
+.asked input { flex: none; margin: 2px 24px 6px; height: 32px; padding: 0 12px; background: none; border: 1px solid var(--line); border-radius: 10px; outline: 0; font-size: 13px; transition: border-color 0.15s ease; }
+.asked input:focus { border-color: rgba(142, 163, 220, 0.55); }
+.asked input::placeholder { color: var(--faint); }
+.asked input[hidden] { display: none; }
 .asked ol { list-style: none; margin: 0; padding: 0 12px 24px; overflow-y: auto; flex: 1; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
   mask-image: linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 24px), transparent 100%); }
 .asked li + li { border-top: 1px solid var(--line-soft); }
-.asked button { width: 100%; text-align: left; background: none; border: 0; padding: 11px 12px; border-radius: 9px; cursor: pointer; display: block; transition: background-color 0.15s ease; }
-.asked button:hover { background: rgba(214, 210, 202, 0.04); }
-.asked button[aria-current="true"] { background: rgba(214, 210, 202, 0.07); }
+.asked li button { width: 100%; text-align: left; background: none; border: 0; padding: 11px 12px; border-radius: 9px; cursor: pointer; display: block; transition: background-color 0.15s ease; }
+.asked li button:hover { background: rgba(214, 210, 202, 0.04); }
+.asked li button[aria-current="true"] { background: rgba(214, 210, 202, 0.07); }
 .asked .q { display: block; color: var(--text); font-size: 13.5px; line-height: 1.4; }
 .asked .m { display: block; margin-top: 3px; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .asked .m.wrong { color: var(--warn); }
@@ -49,11 +61,16 @@ button, input { font: inherit; color: inherit; }
 .answer .meta { margin: 8px 0 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .answer .meta .wrong { color: var(--warn); }
 .answer .headline { margin: 20px 0 0; font-size: 16px; line-height: 1.5; max-width: 130ch; }
-.answer .waiting { margin: 20px 0 0; color: var(--muted); }
+.answer .waiting { margin: 20px 0 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.answer .group { margin: 30px 0 0; font: 600 13px var(--body); color: var(--text); }
+.answer .group + .points { margin-top: 10px; }
+.answer .plain { margin: 14px 0 0; height: 30px; padding: 0 12px; background: none; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.answer .plain:hover { color: var(--text); border-color: rgba(214, 210, 202, 0.22); }
 
 .points { margin: 26px 0 0; border-top: 1px solid var(--line); }
 .point { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 8px 48px; padding: 20px 0; border-bottom: 1px solid var(--line-soft); }
 .point h2 { margin: 0; font: 600 15px/1.4 var(--body); }
+.point .count + .count { margin-top: 0; }
 .point .count { margin: 2px 0 0; color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
 .point .detail { margin: 8px 0 0; color: var(--muted); }
 .quotes { list-style: none; margin: 0; padding: 0; }
@@ -80,6 +97,15 @@ dialog h3 { margin: 0; font: 600 15px/1.4 var(--body); }
 dialog header p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
 dialog header button { flex: none; width: 30px; height: 30px; border-radius: 9px; border: 0; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
 dialog header button:hover { background: rgba(214, 210, 202, 0.07); color: var(--text); }
+#new { width: min(480px, calc(100vw - 48px)); }
+#new form { padding: 18px 24px 22px; }
+#new label { display: block; color: var(--muted); font-size: 13px; }
+#new .row { margin-top: 8px; display: flex; gap: 8px; }
+#new input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; background: var(--raised); border: 1px solid var(--line); border-radius: 10px; outline: 0; transition: border-color 0.15s ease; }
+#new input:focus { border-color: rgba(142, 163, 220, 0.55); }
+#new input::placeholder { color: var(--faint); }
+#new .row button { flex: none; height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: var(--accent); color: #181716; font-weight: 600; cursor: pointer; }
+#new .problem { margin: 10px 0 0; }
 #review-text { margin: 0; padding: 18px 24px 26px; overflow-y: auto; white-space: pre-wrap; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 mark { background: var(--mark); color: var(--text); border-radius: 3px; padding: 1px 0; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 
@@ -104,5 +130,6 @@ mark { background: var(--mark); color: var(--text); border-radius: 3px; padding:
   .problem { margin: -8px 20px 12px; }
   .facts { display: none; }
   .bar { grid-template-columns: auto 1fr; }
-  .markets { overflow-x: auto; scrollbar-width: none; justify-self: end; max-width: 100%; }
+  .where { justify-self: end; }
+  .where select { min-width: 0; }
 }

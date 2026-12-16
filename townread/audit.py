@@ -2,7 +2,7 @@
 SubQ Snap, a small yes/no model, then reads every review on its own against every test. The number shown for a point
 is the number of reviews that pass, so it is a count, not the reader's estimate.
 """
-import argparse, concurrent.futures as cf, json, random, threading, time, urllib.error, urllib.request
+import argparse, concurrent.futures as cf, json, random, re, threading, time, urllib.error, urllib.request
 
 from .ask import api_key, cost_usd, key_numbers, savant
 
@@ -63,18 +63,32 @@ def judge_many(pairs, workers=40):
 
 
 def tally(answer: dict, index: dict, ids: list[str], probs: list[list[float]]) -> dict:
-    """Write the counts into the answer: per point, the reviews that pass its test, in total and by city."""
+    """Write the counts into the answer: per point, the reviews that pass its test, in total and by city.
+    A point about one business is counted among that business's reviews only, and a point about one city among that city's."""
     points = answer.get("points", [])
+    per_city: dict[str, int] = {}
+    per_business: dict[str, int] = {}
+    for i in ids:
+        per_city[index[i].get("city") or ""] = per_city.get(index[i].get("city") or "", 0) + 1
+        per_business[index[i].get("cid")] = per_business.get(index[i].get("cid"), 0) + 1
     listed_total = counted_total = 0
     for n, point in enumerate(points):
-        passed = [i for i, p in zip(ids, probs) if p[n] >= THRESHOLD]
+        business = (re.search(r"C\d{3,4}", point.get("business") or "") or [""])[0]
+        business = point["business"] = business if business in per_business else ""
+        city = point.get("city") if not business and point.get("city") in per_city and len(per_city) > 1 else ""
+        point["city"] = city
+        inside = lambda i: index[i].get("cid") == business if business else (not city or index[i].get("city") == city)
+        hits = [(i, p[n]) for i, p in zip(ids, probs) if p[n] >= THRESHOLD and inside(i)]
+        passed = [i for i, _ in hits]
         asked = "support" in point
         listed = {i.strip().strip("[]") for i in point.pop("support", [])} & set(index)
         by_city: dict[str, int] = {}
         for i in passed:
             by_city[index[i].get("city") or ""] = by_city.get(index[i].get("city") or "", 0) + 1
-        point["counted"] = {"reviews": len(passed), "by_city": by_city} | ({"listed_by_savant": len(listed), "listed_and_counted": len(listed & set(passed)), "listed_ids": sorted(listed)} if asked else {})
+        point["counted"] = {"reviews": len(passed), "of": per_business[business] if business else per_city[city] if city else len(ids), "by_city": by_city} | (
+            {"listed_by_savant": len(listed), "listed_and_counted": len(listed & set(passed)), "listed_ids": sorted(listed)} if asked else {})
         point["support_checked"] = passed
+        point["support_scores"] = [round(p, 2) for _, p in hits]  # Snap's probability for each counted review, in the same order
         listed_total += len(listed); counted_total += len(passed)
     return {"support_listed": listed_total, "support_counted": counted_total}
 
@@ -84,7 +98,7 @@ def count_support(answer: dict, index: dict) -> dict:
     tests = [p.get("test") or f"{p['title']}. {p['detail']}" for p in answer.get("points", [])]
     if not tests:
         return {}
-    ids = sorted(index)
+    ids = sorted(i for i in index if index[i].get("kind") != "site")  # reviews only: a business's own website is not a customer
     started = time.time()
     probs, tokens = sweep([index[i]["text"] for i in ids], tests)
     return tally(answer, index, ids, probs) | {"snap_tokens": tokens, "snap_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4), "snap_seconds": round(time.time() - started)}
@@ -101,7 +115,9 @@ def audit_report(question: str, answer: dict, index: dict, city_totals: dict) ->
     lines = [f"Question: {question}", f"Your draft headline: {answer['headline']}", ""]
     for n, p in enumerate(answer["points"], 1):
         c = p["counted"]
-        per_city = ", ".join(f"{city} {c['by_city'].get(city, 0)} of {total}" for city, total in city_totals.items())
+        per_city = (f"counted among that business's {c['of']} reviews only, because the point is about one business" if p.get("business") else
+                    f"counted among {p['city']}'s {c['of']} reviews only, because the point is about that city" if p.get("city") else
+                    ", ".join(f"{city} {c['by_city'].get(city, 0)} of {total}" for city, total in city_totals.items()))
         own = f" You listed {c['listed_by_savant']}, of which {c['listed_and_counted']} pass." if "listed_by_savant" in c else ""
         lines += [f"Point {n}: {p['title']}", f"  Your detail: {p['detail']}", f"  Its test: {p['test']}",
                   f"  Reviews that pass the test, counted one by one: {c['reviews']} ({per_city}).{own}"]
