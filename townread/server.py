@@ -2,53 +2,73 @@
 
   python -m townread.server [--port 4340] [--effort low]
 """
-import argparse, json, mimetypes, threading, time
+import argparse, itertools, json, mimetypes, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import DATA, ROOT
-from .ask import answer_id, ask
+from . import DATA, ROOT, market_dir
+from .ask import answer_id, ask, key_numbers
 
 WEB = ROOT / "web"
-ASKING: dict[str, dict] = {}  # questions still being read: id -> {question, started, chars, error}
+ASKING: dict[tuple, dict] = {}  # questions still being read: (market, id) -> {question, started, chars, error}
 LOCK = threading.Lock()
 EFFORT = "low"
+KEYS = itertools.cycle(key_numbers() or [None])  # spread questions over the keys, so two big reads don't share one limit
+_index: dict[str, tuple] = {}
 
 
-def load(name):
-    return json.loads((DATA / name).read_text())
+def index_of(market):
+    """A market's reviews, read once and again only when the file changes."""
+    p = market_dir(market) / "index.json"
+    stamp = p.stat().st_mtime
+    if _index.get(market, (None,))[0] != stamp:
+        _index[market] = (stamp, json.loads(p.read_text()))
+    return _index[market][1]
 
 
-def summary(a):
-    return {k: a.get(k) for k in ("id", "question", "effort", "asked_at", "seconds", "cost_usd", "checks")} | {
-        "tokens_read": (a.get("usage") or {}).get("prompt_tokens")}
+def answers_of(market):
+    out = []
+    for p in (market_dir(market) / "answers").glob("*.json"):
+        a = json.loads(p.read_text())
+        out.append({k: a.get(k) for k in ("id", "question", "effort", "asked_at", "seconds", "cost_usd", "checks")} | {"tokens_read": (a.get("usage") or {}).get("prompt_tokens")})
+    return sorted(out, key=lambda a: -a["asked_at"])
 
 
-def state():
-    answers = [summary(json.loads(p.read_text())) for p in (DATA / "answers").glob("*.json")]
-    answers.sort(key=lambda a: -a["asked_at"])
-    index, meta = load("index.json"), load("meta.json")
+def markets():
+    """Every market with its prompt built and at least one question answered or under way."""
+    out = []
+    for d in sorted((DATA / "markets").iterdir()):
+        if all((d / f).exists() for f in ("corpus.txt", "index.json", "meta.json")):
+            meta = json.loads((d / "meta.json").read_text())
+            read = [a["tokens_read"] for a in answers_of(d.name) if a["tokens_read"]]
+            with LOCK:
+                asking = any(m == d.name for m, _ in ASKING)
+            if not read and not asking:
+                continue  # nothing to show yet: it appears once its first question is answered
+            out.append({"slug": d.name, **meta, "tokens": max(read) if read else meta.get("tokens_estimate"), "answers": len(read)})
+    return sorted(out, key=lambda m: -m["businesses"])
+
+
+def state(market):
     with LOCK:
-        asking = [{"id": i, **{k: v for k, v in a.items() if k != "thread"}} for i, a in ASKING.items()]
-    names = {v["cid"]: v["clinic"] for v in index.values()}
-    return {**meta, "businesses": len(names), "names": names, "reviews": len(index),
-            "tokens": max([a["tokens_read"] or 0 for a in answers], default=0), "answers": answers, "asking": asking, "now": time.time()}
+        asking = [{"id": i, **a} for (m, i), a in ASKING.items() if m == market]
+    return {"answers": answers_of(market), "asking": asking, "now": time.time()}
 
 
-def start(question):
+def start(market, question):
     aid = answer_id(question, EFFORT)
     with LOCK:
-        if aid in ASKING and not ASKING[aid].get("error"):
+        if (market, aid) in ASKING and not ASKING[market, aid].get("error"):
             return aid
-        ASKING[aid] = {"question": question, "started": time.time(), "chars": 0, "error": None}
+        job = ASKING[market, aid] = {"question": question, "started": time.time(), "chars": 0, "error": None}
 
     def work():
         try:
-            ask(question, EFFORT, on_progress=lambda n: ASKING[aid].__setitem__("chars", n))
+            ask(market, question, EFFORT, key=next(KEYS), on_progress=lambda n: job.__setitem__("chars", n))
             with LOCK:
-                ASKING.pop(aid, None)
+                ASKING.pop((market, aid), None)
         except Exception as e:  # shown on the page next to the question
-            ASKING[aid]["error"] = str(e)[:300]
+            job["error"] = str(e)[:300]
 
     threading.Thread(target=work, daemon=True).start()
     return aid
@@ -61,16 +81,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
 
     def do_GET(self):
-        u = urlparse(self.path); q = parse_qs(u.query)
-        if u.path == "/api/state":
-            return self.send(200, state())
-        if u.path == "/api/answer":
-            p = DATA / "answers" / f"{q.get('id', [''])[0]}.json"
-            ok = p.resolve().parent == (DATA / "answers").resolve() and p.exists()
-            return self.send(200, json.loads(p.read_text())) if ok else self.send(404, {"error": "no such answer"})
-        if u.path == "/api/reviews":
-            index = load("index.json")
-            return self.send(200, {i: index[i] for i in q.get("ids", [""])[0].split(",") if i in index})
+        u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        try:
+            if u.path == "/api/markets":
+                return self.send(200, markets())
+            if u.path == "/api/names":
+                return self.send(200, {v["cid"]: v["clinic"] for v in index_of(q["market"]).values()})
+            if u.path == "/api/state":
+                return self.send(200, state(q["market"]))
+            if u.path == "/api/answer":
+                folder = market_dir(q["market"]) / "answers"
+                p = folder / f"{q.get('id', '')}.json"
+                ok = p.resolve().parent == folder.resolve() and p.exists()
+                return self.send(200, json.loads(p.read_text())) if ok else self.send(404, {"error": "no such answer"})
+            if u.path == "/api/reviews":
+                index = index_of(q["market"])
+                return self.send(200, {i: index[i] for i in q.get("ids", "").split(",") if i in index})
+        except (KeyError, ValueError, FileNotFoundError):
+            return self.send(404, {"error": "no such market"})
         f = (WEB / (u.path.lstrip("/") or "index.html")).resolve()
         if WEB.resolve() in f.parents and f.is_file():
             return self.send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
@@ -83,7 +111,11 @@ class Handler(BaseHTTPRequestHandler):
         question = " ".join(str(body.get("question", "")).split())[:400]
         if len(question) < 8:
             return self.send(400, {"error": "Ask a full question."})
-        self.send(200, {"id": start(question)})
+        try:
+            index_of(str(body.get("market", "")))
+        except (ValueError, FileNotFoundError):
+            return self.send(404, {"error": "no such market"})
+        self.send(200, {"id": start(body["market"], question)})
 
     def log_message(self, *a):
         pass

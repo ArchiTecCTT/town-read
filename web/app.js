@@ -1,4 +1,5 @@
-// Town Read demo page: a list of questions, the chosen answer with its quotes, and the full review behind any quote.
+// Town Read demo page: pick a market, see the questions asked of it, the chosen answer with its quotes,
+// and the full review behind any quote.
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const num = (n) => Number(n).toLocaleString("en-US");
@@ -6,19 +7,32 @@ const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStar
 const took = (s) => (s < 90 ? `${s} s` : `${Math.round(s / 60)} min`);
 const money = (c) => (c < 0.995 ? `${Math.round(c * 100)}¢` : `$${c.toFixed(2)}`);
 
-let state = null;
+let markets = [];
+let market = null;   // the market on screen
+let state = null;    // its questions: answered and still being read
 let chosen = null;   // id of the question on screen
 let shown = null;    // what the answer pane currently shows, so polling doesn't redraw it
 let follow = null;   // id of a question just asked: open its answer when it lands
-const reviews = {};
-// The model sometimes refers to a business by its id (C012): show the name instead.
-const named = (text) => text.replace(/\bC\d{3}\b/g, (id) => (state.names && state.names[id]) || id);
+const names = {};    // market -> business id -> name
+const reviews = {};  // market -> review id -> review
 
 async function get(url) { const r = await fetch(url); if (!r.ok) throw new Error((await r.json()).error || r.statusText); return r.json(); }
+const api = (path, extra = "") => `/api/${path}?market=${market.slug}${extra}`;
+// The model sometimes refers to a business by its id (C012): show the name instead.
+const named = (text) => text.replace(/\bC\d{3,4}\b/g, (id) => (names[market.slug] || {})[id] || id);
+const several = () => Object.keys(market.cities || {}).length > 1;
 
-function quoteLine(checks) {
-  const c = checks || {};
-  return { text: `${c.exact_quotes} of ${c.evidence} quotes found word for word`, wrong: c.exact_quotes !== c.evidence };
+function drawMarkets() {
+  const box = $("markets");
+  box.replaceChildren(...markets.map((m) => {
+    const b = el("button", null, m.city);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(m.slug === market.slug));
+    b.onclick = () => pick(m.slug);
+    return b;
+  }));
+  $("facts").textContent = `${market.kind} · ${num(market.businesses)} businesses · ${num(market.reviews)} reviews · ${num(market.tokens)} tokens in one prompt`;
+  $("question").placeholder = several() ? "Ask anything across these cities" : "Ask anything about this market";
 }
 
 function drawList() {
@@ -33,7 +47,7 @@ function drawList() {
     li.append(b); list.append(li);
   };
   for (const a of state.asking) {
-    row(a.id, a.question, a.error ? `Could not finish: ${a.error}` : `Reading ${num(state.reviews)} reviews · ${clock(state.now - a.started)}`, !!a.error);
+    row(a.id, a.question, a.error ? `Could not finish: ${a.error}` : `Reading ${num(market.reviews)} reviews · ${clock(state.now - a.started)}`, !!a.error);
   }
   for (const a of state.answers) row(a.id, a.question, `${took(a.seconds)} · ${money(a.cost_usd)} · ${a.checks.exact_quotes}/${a.checks.evidence} quotes`);
 }
@@ -48,39 +62,46 @@ function swap(nodes) {
 }
 
 async function drawAnswer() {
+  const slug = market.slug;
   const waiting = state.asking.find((a) => a.id === chosen);
   if (waiting) {
-    const line = waiting.error ? `Savant could not finish this one: ${waiting.error}` : `Savant is reading all ${num(state.reviews)} reviews. ${clock(state.now - waiting.started)}`;
-    if (shown === "wait:" + chosen) { const w = document.querySelector(".waiting"); if (w) w.textContent = line; return; }
-    shown = "wait:" + chosen;
+    const line = waiting.error ? `Savant could not finish this one: ${waiting.error}` : `Savant is reading all ${num(market.reviews)} reviews. ${clock(state.now - waiting.started)}`;
+    if (shown === `wait:${slug}:${chosen}`) { const w = document.querySelector(".waiting"); if (w) w.textContent = line; return; }
+    shown = `wait:${slug}:${chosen}`;
     return swap([el("h1", null, waiting.question), el("p", "waiting", line)]);
   }
-  if (shown === chosen || !chosen) return;
+  if (!chosen) {
+    if (shown !== `none:${slug}`) { shown = `none:${slug}`; swap([el("p", "waiting", "No questions have been asked of this market yet.")]); }
+    return;
+  }
+  if (shown === `${slug}:${chosen}`) return;
   const id = chosen;
-  const a = await get(`/api/answer?id=${encodeURIComponent(id)}`);
-  const ids = [...new Set(a.points.flatMap((p) => p.evidence.map((e) => e.review_id)))].filter((i) => !reviews[i]);
-  if (ids.length) Object.assign(reviews, await get(`/api/reviews?ids=${ids.join(",")}`));
-  if (id !== chosen) return; // the user moved on while this loaded
-  shown = id;
+  const a = await get(api("answer", `&id=${encodeURIComponent(id)}`));
+  const known = (reviews[slug] ||= {});
+  const ids = [...new Set(a.points.flatMap((p) => p.evidence.map((e) => e.review_id)))].filter((i) => !known[i]);
+  if (ids.length) Object.assign(known, await get(api("reviews", `&ids=${ids.join(",")}`)));
+  if (id !== chosen || slug !== market.slug) return; // the user moved on while this loaded
+  shown = `${slug}:${id}`;
 
   const meta = el("p", "meta");
-  const q = quoteLine(a.checks);
-  meta.append(`Read ${num(a.usage.prompt_tokens)} tokens in ${took(a.seconds)} · ${money(a.cost_usd)} · `, el("span", q.wrong ? "wrong" : null, q.text));
+  const wrong = a.checks.exact_quotes !== a.checks.evidence;
+  meta.append(`Read ${num(a.usage.prompt_tokens)} tokens in ${took(a.seconds)} · ${money(a.cost_usd)} · `,
+    el("span", wrong ? "wrong" : null, `${a.checks.exact_quotes} of ${a.checks.evidence} quotes found word for word`));
 
   const points = el("div", "points");
   for (const p of a.points) {
     const art = el("article", "point"), left = el("div"), quotes = el("ul", "quotes");
     left.append(el("h2", null, named(p.title)), el("p", "count", `about ${num(p.reviews_count)} reviews, by its own count`), el("p", "detail", named(p.detail)));
     for (const e of p.evidence) {
-      const r = reviews[e.review_id];
+      const r = known[e.review_id];
       const li = el("li"), b = el("button"), src = el("span", "s");
       b.type = "button";
-      src.append(r ? `${r.clinic} · ${Math.round(r.rating)}★ · ${r.when}` : e.review_id);
+      src.append(r ? [r.clinic, several() && r.city, `${Math.round(r.rating)}★`, r.when].filter(Boolean).join(" · ") : e.review_id);
       if (!e.exists) src.append(" · ", el("span", "wrong", "This review does not exist"));
       else if (!e.exact) src.append(" · ", el("span", "wrong", "Not word for word in this review"));
       b.append(el("span", "t", `“${e.quote.replace(/^["“]|["”]$/g, "")}”`), src);
       b.disabled = !r;
-      b.onclick = () => openReview(e);
+      b.onclick = () => openReview(e, r);
       li.append(b); quotes.append(li);
     }
     art.append(left, quotes); points.append(art);
@@ -88,10 +109,9 @@ async function drawAnswer() {
   swap([el("h1", null, a.question), meta, el("p", "headline", named(a.headline)), points]);
 }
 
-function openReview(e) {
-  const r = reviews[e.review_id];
+function openReview(e, r) {
   $("review-title").textContent = r.clinic;
-  $("review-meta").textContent = `${Math.round(r.rating)}★ · ${r.when} · ${e.review_id}`;
+  $("review-meta").textContent = [several() && r.city, `${Math.round(r.rating)}★`, r.when, e.review_id].filter(Boolean).join(" · ");
   const body = $("review-text");
   body.replaceChildren();
   if (e.span) {
@@ -109,9 +129,22 @@ $("review").addEventListener("click", (ev) => { if (ev.target === $("review")) $
 
 function choose(id) { chosen = id; follow = null; drawList(); drawAnswer(); }
 
+async function pick(slug) {
+  market = markets.find((m) => m.slug === slug) || markets[0];
+  history.replaceState(null, "", `#${market.slug}`);
+  state = null; chosen = null; follow = null;
+  drawMarkets();
+  if (!names[market.slug]) names[market.slug] = await get(api("names"));
+  await refresh();
+}
+
 async function refresh() {
-  try { state = await get("/api/state"); } catch { return; }
-  $("facts").textContent = `${state.kind} · ${state.city} · ${num(state.businesses)} businesses · ${num(state.reviews)} reviews` + (state.tokens ? ` · ${num(state.tokens)} tokens in one prompt` : "");
+  if (!market) return;
+  const slug = market.slug;
+  let next;
+  try { next = await get(api("state")); } catch { return; }
+  if (slug !== market.slug) return; // switched market while this loaded
+  state = next;
   if (follow && state.answers.some((a) => a.id === follow)) { chosen = follow; follow = null; }
   const known = (id) => state.answers.some((a) => a.id === id) || state.asking.some((a) => a.id === id);
   if (!chosen || !known(chosen)) chosen = (state.answers[0] || state.asking[0] || {}).id || null;
@@ -119,14 +152,25 @@ async function refresh() {
   drawAnswer();
 }
 
+async function loadMarkets() {
+  try { markets = await get("/api/markets"); } catch { return; }
+  if (!markets.length) return;
+  if (!market) {
+    const wanted = location.hash.slice(1);
+    return pick((markets.find((m) => m.slug === wanted) || markets.find((m) => m.answers) || markets[0]).slug);
+  }
+  market = markets.find((m) => m.slug === market.slug) || market;
+  drawMarkets();
+}
+
 $("composer").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const input = $("question"), problem = $("problem");
   const question = input.value.trim();
-  if (!question) return;
+  if (!question || !market) return;
   problem.hidden = true;
   try {
-    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question }) });
+    const r = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ market: market.slug, question }) });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error);
     input.value = ""; chosen = j.id; follow = j.id; shown = null;
@@ -134,5 +178,6 @@ $("composer").addEventListener("submit", async (ev) => {
   } catch (e) { problem.textContent = e.message || "Could not send the question."; problem.hidden = false; }
 });
 
-refresh();
-setInterval(refresh, 1000 * 2);
+loadMarkets();
+setInterval(refresh, 2000);
+setInterval(loadMarkets, 15000);
