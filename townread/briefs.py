@@ -79,13 +79,14 @@ def quoted(briefs: dict) -> int:
     return sum(1 for b in briefs.values() if b["evidence"])
 
 
-def gather(share: list[str], ask, have: dict | None = None) -> tuple[dict, int]:
+def gather(share: list[str], ask, have: dict | None = None, enough: float = ENOUGH) -> tuple[dict, int]:
     """Ask for a share's briefs, then again for the businesses still without a checked quote, until enough are backed or the tries
     run out. `ask` takes the businesses still wanted and returns what `checked` makes of the answer. A brief that is backed is
-    never asked for again or replaced; `have` holds briefs kept from an earlier run. Returns (briefs, requests made)."""
-    briefs, used = {c: b for c, b in (have or {}).items() if c in share and b["evidence"]}, 0
-    left = [c for c in share if c not in briefs]
-    while used < TRIES and len(left) > (1 - ENOUGH) * len(share):
+    never asked for again or replaced, and no brief is dropped; `have` holds briefs kept from an earlier run. Returns (briefs,
+    requests made)."""
+    briefs, used = {c: b for c, b in (have or {}).items() if c in share}, 0
+    left = [c for c in share if c not in briefs or not briefs[c]["evidence"]]
+    while used < TRIES and len(left) > (1 - enough) * len(share):
         used += 1
         for cid, b in ask(list(left)).items():
             if cid in left and (cid not in briefs or b["evidence"]):
@@ -94,8 +95,8 @@ def gather(share: list[str], ask, have: dict | None = None) -> tuple[dict, int]:
     return briefs, used
 
 
-def write(market: str, key: int | None = None, effort: str = "high", keep: bool = False) -> dict:
-    """Write the market's briefs. `keep` starts from the backed briefs of the last run and asks only for the rest."""
+def write(market: str, key: int | None = None, effort: str = "high", keep: bool = False, enough: float = ENOUGH) -> dict:
+    """Write the market's briefs. `keep` starts from the briefs of the last run and asks only for those without a checked quote."""
     d = market_dir(market)
     index = json.loads((d / "index.json").read_text())
     lines, rows = table(market)
@@ -109,7 +110,7 @@ def write(market: str, key: int | None = None, effort: str = "high", keep: bool 
         return checked(out["briefs"], wanted, index)
 
     with cf.ThreadPoolExecutor(len(keys)) as ex:  # one request at a time per key: a large market fills a key's allowance on its own
-        got = list(ex.map(lambda t: gather(t[1], lambda wanted: ask(t[0], wanted), have), enumerate(parts)))
+        got = list(ex.map(lambda t: gather(t[1], lambda wanted: ask(t[0], wanted), have, enough), enumerate(parts)))
     briefs = {cid: b for part, _ in got for cid, b in part.items()}
     stats = {"asked": len(rows), "written": len(briefs), "with_a_checked_quote": quoted(briefs), "shares": len(parts), "requests": len(spent),
              "seconds": round(time.time() - started), "cost_usd": round(sum(cost_usd(u) for u in spent), 4),
@@ -120,8 +121,9 @@ def write(market: str, key: int | None = None, effort: str = "high", keep: bool 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("market"); ap.add_argument("--key", type=int); ap.add_argument("--effort", default="high")
-    ap.add_argument("--keep", action="store_true", help="keep the briefs that already have a checked quote and ask only for the rest")
+    ap.add_argument("--keep", action="store_true", help="keep the briefs of the last run and ask only for those without a checked quote")
+    ap.add_argument("--enough", type=float, default=ENOUGH, help="stop asking again once this part of a share's briefs has a checked quote")
     a = ap.parse_args()
-    s = write(a.market, a.key, a.effort, a.keep)
+    s = write(a.market, a.key, a.effort, a.keep, a.enough)
     print(f"{a.market}: {s['written']} of {s['asked']} briefs written, {s['with_a_checked_quote']} with a quote found word for word in the business's own reviews, "
           f"{s['shares']} share(s) in {s['requests']} request(s), {s['seconds']} s, ${s['cost_usd']}, {s['usage'].get('prompt_tokens'):,} tokens in, {s['usage'].get('completion_tokens'):,} out")

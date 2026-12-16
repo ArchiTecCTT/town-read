@@ -172,24 +172,24 @@ Each market's prompt is cut into ten stretches of equal length. The table shows 
 
 | Market | What | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| Six cities, 3.71M tokens | Quotes Savant cited from this tenth | 34 | 21 | 22 | 11 | 26 | 19 | 29 | 22 | 29 | 32 |
-| | Of those, word for word as cited | 97% | 81% | 95% | 100% | 88% | 79% | 93% | 86% | 97% | 91% |
-| | Businesses given a brief with a checked quote | 45 | 50 | 24 | 35 | 40 | 42 | 43 | 60 | 67 | 72 |
+| Six cities, 3.71M tokens | Quotes Savant cited from this tenth | 37 | 23 | 22 | 11 | 29 | 20 | 30 | 26 | 29 | 34 |
+|  | Of those, word for word as cited | 95% | 83% | 95% | 100% | 86% | 80% | 93% | 88% | 97% | 91% |
+|  | Businesses given a brief with a checked quote | 46 | 56 | 26 | 39 | 56 | 51 | 48 | 68 | 76 | 73 |
 | Five cities, 2.90M tokens | Quotes Savant cited from this tenth | 55 | 32 | 18 | 16 | 37 | 11 | 32 | 7 | 32 | 43 |
-| | Of those, word for word as cited | 95% | 97% | 67% | 88% | 97% | 100% | 88% | 100% | 94% | 95% |
-| | Businesses given a brief with a checked quote | 33 | 33 | 20 | 31 | 35 | 25 | 28 | 22 | 24 | 29 |
+|  | Of those, word for word as cited | 95% | 97% | 67% | 88% | 97% | 100% | 88% | 100% | 94% | 95% |
+|  | Businesses given a brief with a checked quote | 36 | 36 | 23 | 36 | 38 | 35 | 30 | 25 | 26 | 33 |
 | Metro Manila, 0.64M tokens | Quotes Savant cited from this tenth | 73 | 44 | 51 | 19 | 36 | 28 | 32 | 38 | 39 | 46 |
-| | Of those, word for word as cited | 100% | 98% | 96% | 95% | 100% | 96% | 97% | 100% | 97% | 100% |
-| | Businesses given a brief with a checked quote | 10 | 8 | 8 | 7 | 11 | 10 | 10 | 16 | 11 | 8 |
-| | Complaints one read found, of those in the answer key | 16 of 22 | 16 of 25 | 11 of 13 | 9 of 13 | 8 of 12 | 11 of 17 | 5 of 8 | 8 of 12 | 16 of 16 | 6 of 9 |
+|  | Of those, word for word as cited | 100% | 98% | 96% | 95% | 100% | 96% | 97% | 100% | 97% | 100% |
+|  | Businesses given a brief with a checked quote | 10 | 8 | 8 | 7 | 11 | 10 | 10 | 16 | 11 | 8 |
+|  | Complaints one read found, of those in the answer key | 16 of 22 | 16 of 25 | 11 of 13 | 9 of 13 | 8 of 12 | 11 of 17 | 5 of 8 | 8 of 12 | 16 of 16 | 6 of 9 |
 | Bangkok, 0.67M tokens | Quotes Savant cited from this tenth | 25 | 29 | 24 | 15 | 24 | 26 | 26 | 16 | 22 | 32 |
-| | Of those, word for word as cited | 96% | 90% | 100% | 93% | 96% | 100% | 96% | 100% | 91% | 100% |
-| | Businesses given a brief with a checked quote | 8 | 7 | 7 | 9 | 7 | 5 | 10 | 5 | 12 | 21 |
-| | Complaints one read found, of those in the answer key | 7 of 13 | 9 of 14 | 5 of 10 | 8 of 13 | 6 of 13 | 8 of 15 | 9 of 9 | 4 of 4 | 5 of 5 | 3 of 9 |
+|  | Of those, word for word as cited | 96% | 90% | 100% | 93% | 96% | 100% | 96% | 100% | 91% | 100% |
+|  | Businesses given a brief with a checked quote | 8 | 7 | 7 | 9 | 7 | 5 | 10 | 5 | 12 | 21 |
+|  | Complaints one read found, of those in the answer key | 7 of 13 | 9 of 14 | 5 of 10 | 8 of 13 | 6 of 13 | 8 of 15 | 9 of 9 | 4 of 4 | 5 of 5 | 3 of 9 |
 | Jakarta, 0.73M tokens | Quotes Savant cited from this tenth | 21 | 18 | 18 | 31 | 31 | 33 | 24 | 22 | 19 | 19 |
-| | Of those, word for word as cited | 100% | 100% | 100% | 100% | 97% | 100% | 96% | 100% | 100% | 100% |
-| | Businesses given a brief with a checked quote | 8 | 9 | 10 | 8 | 8 | 11 | 13 | 11 | 14 | 11 |
-| | Complaints one read found, of those in the answer key | 1 of 15 | 9 of 20 | 6 of 16 | 8 of 21 | 6 of 22 | 5 of 19 | 7 of 21 | 11 of 21 | 6 of 12 | 5 of 13 |
+|  | Of those, word for word as cited | 100% | 100% | 100% | 100% | 97% | 100% | 96% | 100% | 100% | 100% |
+|  | Businesses given a brief with a checked quote | 8 | 9 | 10 | 8 | 8 | 11 | 13 | 11 | 14 | 11 |
+|  | Complaints one read found, of those in the answer key | 1 of 15 | 9 of 20 | 6 of 16 | 8 of 21 | 6 of 22 | 5 of 19 | 7 of 21 | 11 of 21 | 6 of 12 | 5 of 13 |
 
 - **No dead zone.** Savant cites from every stretch of a 3.71M-token prompt, and a quote from the middle is as likely to be exact as one from either end.
 - **The misses are not about position either.** In the three single-city markets the complaints one read failed to find are spread over the whole prompt.
@@ -275,7 +275,7 @@ The brief writer asks Savant, with the whole market in the prompt, for a few sen
 
 It is not the language (Bangkok alone: 91 of 93 in Thai; Ho Chi Minh City alone: 88 of 88 in Vietnamese) and not the length of the answer alone (the five-city answer was as long and stayed even). Some answers simply stop early or skip part of what was asked.
 
-So nothing downstream takes one answer as final. The brief writer checks what came back, asks again only for the businesses still without a checked quote, and keeps what each answer got right (`gather` in `townread/briefs.py`). With that, the six-city market has a checked quote for 478 of its 543 businesses after nine requests, and the twelve single-city markets for 1,066 of 1,078. The reading step does the same for an answer that arrives cut short.
+So nothing downstream takes one answer as final. The brief writer checks what came back, asks again only for the businesses still without a checked quote, and keeps what each answer got right (`gather` in `townread/briefs.py`). With that, and with the share that must be backed set to 97%, the six-city market has a checked quote for 539 of its 546 businesses after sixteen requests, the five-city market for 318 of 321 after four, and the twelve single-city markets for 1,066 of 1,078. The reading step does the same for an answer that arrives cut short.
 
 ## 9. Who takes whose customers
 
@@ -325,6 +325,7 @@ So the product now reads only the picked reviews, twice, and keeps whatever pass
 | Beauty salons, Sharjah | 6,434 | 81 | 4 | 2 | 1 | 0 | 1 |
 | **Twelve city markets** | **82,470** | **6,610** | **648** | **305** | **252** | **5** | **48** |
 | Six cities in one market | 32,454 | 3,035 | 175 | 108 | 85 | 3 | 20 |
+| Five cities in one market | 20,909 | 2,900 | 162 | 99 | 91 | 2 | 6 |
 
 Moves are a floor: a review that tells of a move without naming the other business in a way that can be confirmed is left out, and a third read would add more.
 

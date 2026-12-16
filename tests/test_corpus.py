@@ -225,13 +225,14 @@ def test_briefs_are_asked_for_again_only_where_a_checked_quote_is_missing_and_no
         asked.append(wanted)
         return {f"C{k:03d}": {"brief": f"round {len(asked)}", "evidence": [{"quote": "q"}] if backed else []} for k, backed in next(answers).items()}
 
-    kept = {c: {"brief": "kept", "evidence": [{"quote": "q"}]} for c in share[:len(rounds[0]) % 4]}  # some runs start from briefs kept earlier
+    # some runs start from briefs kept earlier, and some of those have no checked quote yet
+    kept = {c: {"brief": "kept", "evidence": [{"quote": "q"}] if n % 2 == 0 else []} for n, c in enumerate(share[:len(rounds[0]) % 5])}
     briefs, used = gather(share, ask, kept)
-    assert used == len(asked) <= TRIES and all(briefs[c]["brief"] == "kept" for c in kept)
-    backed = set(kept)
+    backed = {c for c, b in kept.items() if b["evidence"]}
+    assert used == len(asked) <= TRIES and all(briefs[c]["brief"] == "kept" for c in backed)
     for wanted, answer in zip(asked, rounds):
         assert not set(wanted) & backed                                            # a backed brief is never asked for again
         backed |= {f"C{k:03d}" for k, ok in answer.items() if ok and f"C{k:03d}" in wanted}
     assert {c for c, b in briefs.items() if b["evidence"]} == backed               # and never lost
-    assert set(briefs) == set(kept) | {f"C{k:03d}" for wanted, answer in zip(asked, rounds) for k in answer if f"C{k:03d}" in wanted}
+    assert set(briefs) == set(kept) | {f"C{k:03d}" for wanted, answer in zip(asked, rounds) for k in answer if f"C{k:03d}" in wanted}  # no brief is dropped
     assert used == TRIES or quoted(briefs) >= ENOUGH * len(share)                  # it stops early only when enough are backed
