@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Town Read</title>
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600&family=Hanken+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <span class="name">Town Read</span>
+  <span class="facts" id="facts"></span>
+</header>
+<main class="split">
+  <nav class="asked" aria-label="Questions asked">
+    <h2>Questions</h2>
+    <ol id="list"></ol>
+  </nav>
+  <section class="pane">
+    <div class="scroll" id="scroll"><div class="answer" id="answer"></div></div>
+    <form class="composer" id="composer">
+      <input id="question" name="question" type="text" autocomplete="off" maxlength="400" placeholder="Ask anything about this market" aria-label="Ask anything about this market">
+      <button type="submit" aria-label="Ask">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8h9M8.5 4.5 12 8l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </form>
+    <p class="problem" id="problem" role="alert" hidden></p>
+  </section>
+</main>
+<dialog id="review" aria-labelledby="review-title">
+  <header>
+    <div>
+      <h3 id="review-title"></h3>
+      <p id="review-meta"></p>
+    </div>
+    <button type="button" id="review-close" aria-label="Close">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <p id="review-text"></p>
+</dialog>
+<script src="app.js"></script>
+</body>
+</html>
