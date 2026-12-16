@@ -2,8 +2,8 @@
 
   python -m townread.moves manila [--key 1]
 
-A reviewer rarely writes the other business's name in full. They write "we transferred to Dr Santos", or the clinic's name in
-Thai when the listing is in English.
+A reviewer rarely writes the other business's name in full. They write "we transferred to the doctor at the mall
+branch", or the clinic's name in Thai when the listing is in English.
 
 Each model does what it is good at. Snap reads every review and picks out the ones that tell of a move (it misses few).
 Savant then reads only those reviews, under the heading of the business each is about, with every business of the market

@@ -5,7 +5,7 @@ from townread.moves import REVIEW, check, narrow, own_words
 from townread.verify import norm, quote_span
 
 NAMES = {"C001": "Paws and Quills Veterinary Clinic", "C002": "Northgate Animal Hospital", "C003": "Harbour Animal Practice", "C004": "Merry Tails Veterinary Clinic"}
-word = st.sampled_from(["we", "moved", "to", "northgate", "Dr", "Santos", "saved", "him", "quills", "HAP", "clinic", "after", "left", "the", "vet"])
+word = st.sampled_from(["we", "moved", "to", "northgate", "Dr", "Mopa", "saved", "him", "quills", "HAP", "clinic", "after", "left", "the", "vet"])
 review_text = st.lists(word, min_size=3, max_size=25).map(" ".join)
 reviews = st.dictionaries(st.tuples(st.sampled_from(sorted(NAMES)), st.integers(1, 4)), review_text, min_size=2, max_size=10).map(
     lambda d: {f"{c}-R{n:02d}": {"cid": c, "clinic": NAMES[c], "text": t} for (c, n), t in d.items()})
