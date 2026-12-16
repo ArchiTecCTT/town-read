@@ -85,8 +85,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/markets":
                 return self.send(200, markets())
-            if u.path == "/api/names":
-                return self.send(200, {v["cid"]: v["clinic"] for v in index_of(q["market"]).values()})
+            if u.path == "/api/facts":  # what the page needs once per market: business names, and reviews per city for rates
+                index, per_city = index_of(q["market"]), {}
+                for v in index.values():
+                    per_city[v.get("city") or ""] = per_city.get(v.get("city") or "", 0) + 1
+                return self.send(200, {"names": {v["cid"]: v["clinic"] for v in index.values()}, "reviews_by_city": per_city})
             if u.path == "/api/state":
                 return self.send(200, state(q["market"]))
             if u.path == "/api/answer":

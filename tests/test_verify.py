@@ -1,4 +1,6 @@
 """The page's trust claim rests on one rule: a quote counts only if it is in the cited review word for word."""
+import json
+
 from hypothesis import given, strategies as st
 
 from townread.verify import check_answer, norm, quote_span
@@ -32,10 +34,34 @@ def test_a_quote_is_accepted_only_if_the_review_contains_it(quote, review):
 def test_evidence_from_a_review_that_does_not_exist_never_passes(quote):
     answer = {"points": [{"evidence": [{"review_id": "[C999-R99]", "quote": quote}]}]}
     checks = check_answer(answer, {"C001-R01": {"text": quote}})
-    assert checks == {"evidence": 1, "real_reviews": 0, "exact_quotes": 0}
+    assert checks["evidence"] == 1 and checks["real_reviews"] == 0 and checks["exact_quotes"] == 0
 
 
 def test_curly_quotes_case_and_spacing_do_not_count_as_differences():
     review = "They  didn’t ANSWER the phone.\nWe waited 3 hours."
     assert quote_span("they didn't answer the phone", review) == (0, 29)
     assert quote_span("we waited 2 hours", review) is None
+
+
+reviews = st.dictionaries(st.from_regex(r"C00[1-3]-R0[1-9]", fullmatch=True), text.map(lambda t: {"text": t}), min_size=1, max_size=6)
+evidence = st.lists(st.fixed_dictionaries({"review_id": st.from_regex(r"\[?C00[1-4]-R0[1-9]\]?", fullmatch=True), "quote": text}), max_size=6)
+
+
+@given(reviews, evidence, st.data())
+def test_whatever_the_model_cites_only_verified_quotes_stay_on_show(index, made_up, data):
+    # Mix invented evidence with real passages cited under the right id and under a wrong one.
+    real = []
+    for rid in data.draw(st.lists(st.sampled_from(sorted(index)), max_size=4)):
+        cite_as = data.draw(st.sampled_from(sorted(index)))
+        real.append({"review_id": cite_as, "quote": index[rid]["text"]})
+    answer = {"points": [{"evidence": made_up + real}]}
+    checks = check_answer(answer, index)
+    point = answer["points"][0]
+    for ev in point["evidence"]:
+        start, end = ev["span"]
+        assert norm(ev["quote"]).strip(' ."') in norm(index[ev["review_id"]]["text"][start:end])
+    assert checks["evidence"] == len(made_up) + len(real) == len(point["evidence"]) + len(point["dropped"])
+    assert checks["exact_quotes"] + checks["moved"] == len(point["evidence"]) and checks["dropped"] == len(point["dropped"])
+    # Checking again changes nothing: evidence that was re-pointed stays where it was put.
+    before = json.dumps(answer, sort_keys=True)
+    assert check_answer(answer, index) == checks and json.dumps(answer, sort_keys=True) == before

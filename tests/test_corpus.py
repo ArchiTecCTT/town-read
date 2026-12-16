@@ -49,3 +49,24 @@ def test_without_a_budget_nothing_with_text_is_left_out(sources):
     _, index = build(sources)
     texts = sum(1 for _, _, revs in sources for rs in revs.values() for r in rs.values() if r["description"].strip())
     assert len(index) == texts
+
+
+from townread.audit import THRESHOLD, tally
+
+probability = st.floats(0, 1)
+
+
+@given(st.data())
+def test_a_point_counts_exactly_the_reviews_that_pass_its_test(data):
+    ids = [f"C{n:03d}-R01" for n in range(1, data.draw(st.integers(1, 12)) + 1)]
+    index = {i: {"text": "x", "city": data.draw(st.sampled_from(["A", "B", "C"]))} for i in ids}
+    k = data.draw(st.integers(1, 4))
+    probs = [[data.draw(probability) for _ in range(k)] for _ in ids]
+    answer = {"points": [{"support": data.draw(st.lists(st.sampled_from(ids + ["C999-R99"]), max_size=6))} for _ in range(k)]}
+    totals = tally(answer, index, ids, probs)
+    for n, point in enumerate(answer["points"]):
+        passed = [i for i, p in zip(ids, probs) if p[n] >= THRESHOLD]
+        c = point["counted"]
+        assert point["support_checked"] == passed and c["reviews"] == len(passed) == sum(c["by_city"].values())
+        assert c["listed_and_counted"] <= min(c["listed_by_savant"], c["reviews"])  # present because the point came with a support list
+    assert totals["support_counted"] == sum(p["counted"]["reviews"] for p in answer["points"])

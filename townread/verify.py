@@ -38,17 +38,51 @@ def quote_span(quote: str, text: str):
     return back[at], back[at + len(q) - 1] + 1
 
 
+MIN_QUOTE = 20  # shorter quotes are too easy to find by accident in some other review
+
+
+def find_elsewhere(quote: str, index: dict, cited: str, folded: dict):
+    """A review other than `cited` that holds `quote` word for word, preferring one of the same business. None if there is none."""
+    q = norm(quote).strip(' ."')
+    if len(q) < MIN_QUOTE:
+        return None
+    if not folded:
+        folded.update((rid, norm(r["text"])) for rid, r in index.items())
+    hits = [rid for rid, text in folded.items() if rid != cited and q in text]
+    business = cited.split("-")[0]
+    hits.sort(key=lambda rid: (rid.split("-")[0] != business, rid))
+    return hits[0] if hits else None
+
+
 def check_answer(answer: dict, index: dict) -> dict:
-    """Mark every piece of evidence: does the review exist, and is the quote in it word for word."""
-    total = real = exact = 0
+    """Check every piece of evidence and keep only what holds.
+
+    A quote stays if it is in the cited review word for word. If it is not, but another review holds it word for
+    word, the evidence is re-pointed there and keeps the id it was cited under in `cited_as`. Anything else moves
+    to the point's `dropped` list, so nothing on show is unverified.
+    """
+    folded: dict = {}
+    total = exact = moved = dropped = missing = 0
     for point in answer.get("points", []):
-        for ev in point.get("evidence", []):
-            rid = clean_id(ev["review_id"])
-            ev["review_id"] = rid
+        kept, out = [], []
+        for ev in point.get("evidence", []) + point.pop("dropped", []):
+            rid = clean_id(ev.get("cited_as") or ev["review_id"])
             review = index.get(rid)
-            ev["exists"] = review is not None
+            ev = {"review_id": rid, "quote": ev["quote"]}
             span = quote_span(ev["quote"], review["text"]) if review else None
-            ev["exact"] = span is not None
-            ev["span"] = list(span) if span else None
-            total += 1; real += ev["exists"]; exact += ev["exact"]
-    return {"evidence": total, "real_reviews": real, "exact_quotes": exact}
+            total += 1; missing += review is None
+            if span is None:
+                other = find_elsewhere(ev["quote"], index, rid, folded)
+                if other is None:
+                    dropped += 1
+                    out.append(ev | {"reason": "no such review" if review is None else "not in the cited review, nor in any other"})
+                    continue
+                ev |= {"cited_as": rid, "review_id": other}
+                span = quote_span(ev["quote"], index[other]["text"])
+                moved += 1
+            else:
+                exact += 1
+            kept.append(ev | {"exists": True, "exact": True, "span": list(span)})
+        point["evidence"], point["dropped"] = kept, out
+    return {"evidence": total, "exact_quotes": exact, "moved": moved, "dropped": dropped, "missing_reviews": missing,
+            "real_reviews": total - missing}

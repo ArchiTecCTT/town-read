@@ -1,8 +1,8 @@
-"""Ask SubQ Savant one question over the whole corpus in a single request.
+"""Ask SubQ Savant one question over a whole market in a single request.
 
   python -m townread.ask manila "Why do pet owners leave their vet?" [--effort low|high|max] [--key 1]
 """
-import argparse, hashlib, json, os, re, time, urllib.error, urllib.request
+import argparse, hashlib, json, os, pathlib, re, time, urllib.error, urllib.request
 
 from . import market_dir
 from .verify import check_answer
@@ -14,18 +14,24 @@ INTRO = ("Below are public Google reviews of businesses of one kind, grouped by 
          "before answering.\n")
 RULES = ("\n\nAnswer the question below using only these reviews.\n"
          "- headline: the answer in one plain sentence.\n"
-         "- points: up to 8, most important first. Each has a short title, one or two plain sentences of detail, reviews_count (how many reviews "
-         "support it; count them), and 3 to 6 pieces of evidence.\n"
+         "- points: up to 8, most important first. Each has a short title, one or two plain sentences of detail, 3 to 6 pieces of evidence, "
+         "and a test.\n"
          "- evidence: a review id and a quote copied from that review exactly, character for character, at most 200 characters. Never write a quote "
-         "from memory or join two passages.\n"
+         "from memory or join two passages. Copy the review id from the start of the same line the quote is on.\n"
+         "- test: one sentence saying what a single review must say to count as support for the point, so that someone reading one review alone "
+         "could answer yes or no. It must make sense without the other points and must not name a business or a city.\n"
          "- When a point is about particular businesses, name them in the detail by name, never by id alone.\n"
          "- When the reviews cover several cities and the cities differ on a point, say how, and draw the evidence from more than one city.\n\n"
          "Question: ")
-_s, _i = {"type": "string"}, {"type": "integer"}
+# Only for the benchmark: also make Savant list every supporting review itself, to compare with the count. It makes a read about four times slower.
+LIST_SUPPORT = ("- support: the id of every review that supports the point. List all of them, however many there are, not a sample. Go through the "
+                "businesses one by one so that none is skipped.\n")
+_s = {"type": "string"}
 def _obj(p): return {"type": "object", "properties": p, "required": list(p), "additionalProperties": False}
-SCHEMA = _obj({"headline": _s, "points": {"type": "array", "items": _obj({
-    "title": _s, "detail": _s, "reviews_count": _i,
-    "evidence": {"type": "array", "items": _obj({"review_id": _s, "quote": _s})}})}})
+def _arr(x): return {"type": "array", "items": x}
+def schema(list_support: bool = False):
+    point = {"title": _s, "detail": _s, "evidence": _arr(_obj({"review_id": _s, "quote": _s})), "test": _s}
+    return _obj({"headline": _s, "points": _arr(_obj(point | ({"support": _arr(_s)} if list_support else {})))})
 
 
 def key_numbers():
@@ -51,13 +57,13 @@ def cost_usd(usage: dict) -> float:
     return round((fresh * PRICE["input"] + cached * PRICE["cached"] + usage.get("completion_tokens", 0) * PRICE["output"]) / 1e6, 4)
 
 
-def ask(market: str, question: str, effort: str = "high", key: int | None = None, on_progress=None) -> dict:
-    home = market_dir(market)
-    corpus = (home / "corpus.txt").read_text()
-    index = json.loads((home / "index.json").read_text())
+def savant(content: str, schema: dict, effort: str = "high", key: int | None = None, cache_key: str | None = None, on_progress=None):
+    """One streamed Savant request that must answer in `schema`. Returns (answer, usage, seconds, seconds to first token)."""
     body = {"model": MODEL, "reasoning_effort": effort, "stream": True, "stream_options": {"include_usage": True},
-            "messages": [{"role": "user", "content": INTRO + corpus + RULES + question}],
-            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": SCHEMA}}}
+            "messages": [{"role": "user", "content": content}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": schema}}}
+    if cache_key:
+        body["prompt_cache_key"] = cache_key
     req = urllib.request.Request("https://api.subq.ai/v1/chat/completions", data=json.dumps(body).encode(), method="POST",
                                  headers={"Authorization": "Bearer " + api_key(key), "Content-Type": "application/json"})
     started, first, parts, usage = time.time(), None, [], {}
@@ -84,20 +90,48 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
                 time.sleep(45)
                 continue
             raise RuntimeError(f"Savant answered {e.code}: {detail}") from None
-    answer = json.loads("".join(parts))
+    return json.loads("".join(parts)), usage, round(time.time() - started), first and round(first)
+
+
+def prompt(corpus: str, question: str, question_first: bool = False, list_support: bool = False) -> str:
+    """The whole market, then the rules and the question. `question_first` also states the question before the reviews."""
+    lead = f"You will be asked this once you have read the reviews: {question}\n\n" if question_first else ""
+    rules = RULES.replace("- test:", LIST_SUPPORT + "- test:") if list_support else RULES
+    return INTRO + lead + corpus + rules + question
+
+
+def ask(market: str, question: str, effort: str = "high", key: int | None = None, on_progress=None,
+        question_first: bool = False, out_dir: pathlib.Path | None = None, name: str | None = None, audit: bool = True,
+        list_support: bool = False) -> dict:
+    """Ask, then check: quotes against the reviews they cite, and each point's test against every review, with Snap."""
+    home = market_dir(market)
+    index = json.loads((home / "index.json").read_text())
+    started = time.time()
+    answer, usage, seconds, first = savant(prompt((home / "corpus.txt").read_text(), question, question_first, list_support), schema(list_support), effort, key,
+                                           cache_key=None if question_first else f"townread-{market}", on_progress=on_progress)
     checks = check_answer(answer, index)
-    out = {"id": answer_id(question, effort), "question": question, "effort": effort, "asked_at": int(started),
-           "seconds": round(time.time() - started), "first_token_seconds": first and round(first), "usage": usage,
-           "cost_usd": cost_usd(usage), "checks": checks, **answer}
-    (home / "answers").mkdir(exist_ok=True)
-    (home / "answers" / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    if audit:
+        from .audit import count_support, revise
+        checks |= count_support(answer, index)
+        checks |= revise(question, answer, index, key)
+    out = {"id": name or answer_id(question, effort), "question": question, "effort": effort, "asked_at": int(started), "seconds": seconds,
+           "first_token_seconds": first, "usage": usage, "cost_usd": cost_usd(usage), "checks": checks, **answer}
+    folder = out_dir or home / "answers"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{out['id']}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
     return out
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("market"); ap.add_argument("question"); ap.add_argument("--effort", default="high"); ap.add_argument("--key", type=int)
+    ap.add_argument("--question-first", action="store_true"); ap.add_argument("--out"); ap.add_argument("--name")
+    ap.add_argument("--list-support", action="store_true", help="benchmark only"); ap.add_argument("--no-audit", action="store_true")
     a = ap.parse_args()
-    o = ask(a.market, a.question, a.effort, a.key)
-    print(f"{a.market} {o['id']}: {o['seconds']} s, ${o['cost_usd']}, {o['usage'].get('prompt_tokens')} tokens read, "
-          f"{o['checks']['exact_quotes']}/{o['checks']['evidence']} quotes word for word, {len(o['points'])} points")
+    o = ask(a.market, a.question, a.effort, a.key, question_first=a.question_first, out_dir=a.out and pathlib.Path(a.out), name=a.name,
+            audit=not a.no_audit, list_support=a.list_support)
+    cached = (o["usage"].get("prompt_tokens_details") or {}).get("cached_tokens", 0)
+    c = o["checks"]
+    print(f"{a.market} {o['id']}: {o['seconds']} s, ${o['cost_usd']}, {o['usage'].get('prompt_tokens')} tokens read ({cached} cached), {len(o['points'])} points kept, "
+          f"quotes {c['exact_quotes']} right + {c['moved']} re-pointed + {c['dropped']} dropped | Snap counted {c.get('support_counted')} passes in "
+          f"{c.get('snap_seconds')} s for ${c.get('snap_cost_usd')} | revised {c.get('revised')}, {c.get('points_removed')} points removed, ${c.get('revise_cost_usd')}")

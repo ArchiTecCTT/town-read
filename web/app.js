@@ -6,6 +6,9 @@ const num = (n) => Number(n).toLocaleString("en-US");
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const took = (s) => (s < 90 ? `${s} s` : `${Math.round(s / 60)} min`);
 const money = (c) => (c < 0.995 ? `${Math.round(c * 100)}¢` : `$${c.toFixed(2)}`);
+// An answer's whole cost and time: the read, the count and the correction.
+const cost = (a) => a.cost_usd + (a.checks.snap_cost_usd || 0) + (a.checks.revise_cost_usd || 0);
+const time = (a) => a.seconds + (a.checks.snap_seconds || 0) + (a.checks.revise_seconds || 0);
 
 let markets = [];
 let market = null;   // the market on screen
@@ -13,13 +16,22 @@ let state = null;    // its questions: answered and still being read
 let chosen = null;   // id of the question on screen
 let shown = null;    // what the answer pane currently shows, so polling doesn't redraw it
 let follow = null;   // id of a question just asked: open its answer when it lands
-const names = {};    // market -> business id -> name
+const facts = {};    // market -> {names: business id -> name, reviews_by_city}
 const reviews = {};  // market -> review id -> review
 
 async function get(url) { const r = await fetch(url); if (!r.ok) throw new Error((await r.json()).error || r.statusText); return r.json(); }
 const api = (path, extra = "") => `/api/${path}?market=${market.slug}${extra}`;
 // The model sometimes refers to a business by its id (C012): show the name instead.
-const named = (text) => text.replace(/\bC\d{3,4}\b/g, (id) => (names[market.slug] || {})[id] || id);
+const named = (text) => text.replace(/\bC\d{3,4}\b/g, (id) => ((facts[market.slug] || {}).names || {})[id] || id);
+const share = (n, of) => { const p = (100 * n) / of; return `${p >= 10 ? Math.round(p) : p.toFixed(1)}%`; };
+// How many reviews back a point. Counted answers give a real count, with each city's share of its own reviews.
+function countLine(p) {
+  if (!p.counted) return p.support_checked ? `${num(p.support_checked.length)} reviews, each checked` : `about ${num(p.reviews_count)} reviews, by its own count`;
+  const per = (facts[market.slug] || {}).reviews_by_city || {};
+  const cities = Object.keys(per);
+  if (cities.length < 2) return `${num(p.counted.reviews)} of ${num(market.reviews)} reviews (${share(p.counted.reviews, market.reviews)})`;
+  return `${num(p.counted.reviews)} reviews · ` + cities.map((c) => `${c} ${share(p.counted.by_city[c] || 0, per[c])}`).join(" · ");
+}
 const several = () => Object.keys(market.cities || {}).length > 1;
 
 function drawMarkets() {
@@ -49,7 +61,7 @@ function drawList() {
   for (const a of state.asking) {
     row(a.id, a.question, a.error ? `Could not finish: ${a.error}` : `Reading ${num(market.reviews)} reviews · ${clock(state.now - a.started)}`, !!a.error);
   }
-  for (const a of state.answers) row(a.id, a.question, `${took(a.seconds)} · ${money(a.cost_usd)} · ${a.checks.exact_quotes}/${a.checks.evidence} quotes`);
+  for (const a of state.answers) row(a.id, a.question, `${took(time(a))} · ${money(cost(a))} · ${a.checks.exact_quotes + a.checks.moved} quotes checked`);
 }
 
 function swap(nodes) {
@@ -84,21 +96,20 @@ async function drawAnswer() {
   shown = `${slug}:${id}`;
 
   const meta = el("p", "meta");
-  const wrong = a.checks.exact_quotes !== a.checks.evidence;
-  meta.append(`Read ${num(a.usage.prompt_tokens)} tokens in ${took(a.seconds)} · ${money(a.cost_usd)} · `,
-    el("span", wrong ? "wrong" : null, `${a.checks.exact_quotes} of ${a.checks.evidence} quotes found word for word`));
+  const c = a.checks;
+  meta.append([`Read ${num(a.usage.prompt_tokens)} tokens in ${took(time(a))}`, money(cost(a)), `${c.exact_quotes + c.moved} quotes checked word for word`,
+    c.moved && `${c.moved} re-pointed to the review that holds the words`, c.dropped && `${c.dropped} dropped as unverified`,
+    c.snap_tokens && `every review counted against each point`].filter(Boolean).join(" · "));
 
   const points = el("div", "points");
   for (const p of a.points) {
     const art = el("article", "point"), left = el("div"), quotes = el("ul", "quotes");
-    left.append(el("h2", null, named(p.title)), el("p", "count", `about ${num(p.reviews_count)} reviews, by its own count`), el("p", "detail", named(p.detail)));
+    left.append(el("h2", null, named(p.title)), el("p", "count", countLine(p)), el("p", "detail", named(p.detail)));
     for (const e of p.evidence) {
       const r = known[e.review_id];
       const li = el("li"), b = el("button"), src = el("span", "s");
       b.type = "button";
       src.append(r ? [r.clinic, several() && r.city, `${Math.round(r.rating)}★`, r.when].filter(Boolean).join(" · ") : e.review_id);
-      if (!e.exists) src.append(" · ", el("span", "wrong", "This review does not exist"));
-      else if (!e.exact) src.append(" · ", el("span", "wrong", "Not word for word in this review"));
       b.append(el("span", "t", `“${e.quote.replace(/^["“]|["”]$/g, "")}”`), src);
       b.disabled = !r;
       b.onclick = () => openReview(e, r);
@@ -111,7 +122,7 @@ async function drawAnswer() {
 
 function openReview(e, r) {
   $("review-title").textContent = r.clinic;
-  $("review-meta").textContent = [several() && r.city, `${Math.round(r.rating)}★`, r.when, e.review_id].filter(Boolean).join(" · ");
+  $("review-meta").textContent = [several() && r.city, `${Math.round(r.rating)}★`, r.when, e.review_id, e.cited_as && `cited as ${e.cited_as}`].filter(Boolean).join(" · ");
   const body = $("review-text");
   body.replaceChildren();
   if (e.span) {
@@ -134,7 +145,7 @@ async function pick(slug) {
   history.replaceState(null, "", `#${market.slug}`);
   state = null; chosen = null; follow = null;
   drawMarkets();
-  if (!names[market.slug]) names[market.slug] = await get(api("names"));
+  if (!facts[market.slug]) facts[market.slug] = await get(api("facts"));
   await refresh();
 }
 
