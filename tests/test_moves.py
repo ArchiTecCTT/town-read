@@ -1,7 +1,7 @@
 """A customer move is shown only when every part of it can be found in the reviews, whatever the model wrote."""
 from hypothesis import given, strategies as st
 
-from townread.moves import check, own_words
+from townread.moves import REVIEW, check, narrow, own_words
 from townread.verify import norm, quote_span
 
 NAMES = {"C001": "Paws and Quills Veterinary Clinic", "C002": "Northgate Animal Hospital", "C003": "Harbour Animal Practice", "C004": "Merry Tails Veterinary Clinic"}
@@ -54,3 +54,14 @@ def test_a_name_in_another_script_is_kept_for_a_second_opinion_not_told_by_match
     kept, dropped = check([move], index, {"C001": "Lotus Pond Pet Hospital", "C002": "Riverbend Pet Clinic"})
     assert [m["via"] for m in kept] == [None] and not dropped
     assert check([move | {"called": "ดอกบัว สาขาอื่น"}], index, {"C001": "Lotus Pond Pet Hospital", "C002": "Riverbend Pet Clinic"})[0] == []  # words that are not in the review
+
+
+@given(st.lists(st.tuples(st.integers(1, 6), st.integers(1, 9), st.text("ab \n", max_size=12)), max_size=30, unique_by=lambda t: t[:2]), st.data())
+def test_narrow_keeps_every_heading_and_only_the_picked_reviews(reviews, data):
+    """The text Savant reads for moves loses no business and holds no review that was not picked."""
+    lines = [f"## C{c:03d} | A business" for c in range(1, 7)] + [f"[C{c:03d}-R{r:02d}] 5 stars: {t.replace(chr(10), ' ')}" for c, r, t in reviews]
+    ids = [f"C{c:03d}-R{r:02d}" for c, r, _ in reviews]
+    keep = set(data.draw(st.lists(st.sampled_from(ids), unique=True))) if ids else set()
+    out = narrow("\n".join(lines), keep).split("\n")
+    assert [l for l in out if l.startswith("## ")] == lines[:6]
+    assert {REVIEW.match(l).group(1) for l in out if REVIEW.match(l)} == keep

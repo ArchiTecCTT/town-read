@@ -2,14 +2,18 @@
 
   python -m townread.moves manila [--key 1]
 
-A reviewer rarely writes the other business's name in full. They write "we transferred to Dr Santos" or "the clinic in
-Kapitolyo saved him". Which business that is can only be told from the other businesses' own reviews, so the whole market
-has to be in front of the reader at once.
+A reviewer rarely writes the other business's name in full. They write "we transferred to Dr Santos", or the clinic's name in
+Thai when the listing is in English.
 
 Each model does what it is good at. Snap reads every review and picks out the ones that tell of a move (it misses few).
-Savant reads the whole market once, with that list, and says for each which business the customer left and which they
-went to. When the reviewer names a person or a place instead of the business, Savant adds a second quote, from a review
-of the other business, that names the same one.
+Savant then reads only those reviews, under the heading of the business each is about, with every business of the market
+listed, and says for each which business the customer left and which they went to. When the reviewer names a person or a
+place instead of the business, Savant adds a second quote, from a review of the other business, that names the same one.
+
+Savant reads twice and everything that passes the checks is kept, because two reads of the same text do not list the same
+moves. It reads the picked reviews and not the whole market because the whole market adds nothing here: across nine cities
+it gave 237 moves and the picked reviews alone 265 and 250, and with six cities in one prompt it gave 23 against 94 and 57
+(BENCH.md, section 9).
 
 Nothing is taken on trust. A move is kept only when:
 - its quote is in the review it cites, word for word, and that review is about one of the two businesses;
@@ -50,6 +54,13 @@ RULES = ("\n\nFind every review in which the reviewer says they took their custo
          "- why: why they moved, in a few plain words of English.\n\n"
          "These reviews were picked out as likely to tell of such a move. Check each one, and add any other you find:\n")
 WORD = re.compile(r"[^\W\d_]{3,}")
+REVIEW = re.compile(r"\[(C\d+-R\d+)\]")
+READS = 2  # two reads of the same text list different moves; what passes the checks from either is kept
+
+
+def narrow(corpus: str, keep: set[str]) -> str:
+    """The market's text with every heading kept and only the reviews in `keep`."""
+    return "\n".join(l for l in corpus.split("\n") if not (m := REVIEW.match(l)) or m.group(1) in keep)
 
 
 def own_words(names: dict[str, str]) -> dict[str, set[str]]:
@@ -110,20 +121,8 @@ SAME = ("Decide whether the words a customer used refer to the business named. A
         "nickname of it, or the same name written in another language or script. A different business, or words too vague to tell, is a no.")
 
 
-def write(market: str, key: int | None = None, effort: str = "high", again: bool = False) -> dict:
-    """Read the market for moves and check them. `again` checks the list Savant wrote last time instead of asking for a new one."""
-    d = market_dir(market)
-    index = json.loads((d / "index.json").read_text())
-    names = {r["cid"]: r["clinic"] for r in index.values()}
-    started = time.time()
-    likely = sorted(i for i, p in candidates(market, index).items() if p >= THRESHOLD)
-    if again:
-        listed, before = json.loads((d / "moves-listed.json").read_text()), json.loads((d / "moves.json").read_text())["stats"]
-        usage, seconds = before["usage"], before["seconds"]
-    else:
-        out, usage, seconds, _ = savant(INTRO + (d / "corpus.txt").read_text() + RULES + ", ".join(likely), SCHEMA, effort, key, cache_key=f"townread-{market}")
-        listed = out["moves"]
-        put(d / "moves-listed.json", json.dumps(listed, ensure_ascii=False))  # what Savant wrote, so the checks can be run again without another read
+def settle(listed: list[dict], index: dict, names: dict[str, str]) -> tuple[list[dict], collections.Counter]:
+    """The moves of a list that pass every check: the text checks, then Snap's two looks. Returns (kept, why the others were dropped)."""
     kept, dropped = check(listed, index, names)
     keys, here = key_numbers() or [None], lambda m: index[m["review_id"]]["cid"]
 
@@ -138,7 +137,29 @@ def write(market: str, key: int | None = None, effort: str = "high", again: bool
     agreed = [m | {"via": m["via"] or "snap", "direction": round(way, 2)} for m, (name, way) in zip(kept, looks) if name >= THRESHOLD and way >= TWICE]
     dropped["Snap did not agree that the reviewer's words name that business"] = sum(name < THRESHOLD for name, _ in looks)
     dropped["Snap did not agree on which way the customer went"] = sum(name >= THRESHOLD and way < TWICE for name, way in looks)
-    stats = {"reviews": sum(1 for r in index.values() if r.get("kind") != "site"), "likely": len(likely), "listed": len(listed), "kept": len(agreed),
+    return agreed, dropped
+
+
+def write(market: str, key: int | None = None, effort: str = "high", again: bool = False) -> dict:
+    """Read the market for moves and check them. `again` checks the list Savant wrote last time instead of asking for a new one."""
+    d = market_dir(market)
+    index = json.loads((d / "index.json").read_text())
+    names = {r["cid"]: r["clinic"] for r in index.values()}
+    started = time.time()
+    likely = sorted(i for i, p in candidates(market, index).items() if p >= THRESHOLD)
+    if again:
+        listed, before = json.loads((d / "moves-listed.json").read_text()), json.loads((d / "moves.json").read_text())["stats"]
+        usage, seconds = before["usage"], before["seconds"]
+    else:
+        text = INTRO + narrow((d / "corpus.txt").read_text(), set(likely)) + RULES + ", ".join(likely)
+        with cf.ThreadPoolExecutor(READS) as ex:
+            reads = list(ex.map(lambda _: savant(text, SCHEMA, effort, key), range(READS)))
+        listed = [m for out, *_ in reads for m in out["moves"]]
+        usage = {k: sum(u.get(k, 0) for _, u, *_ in reads) for k in ("prompt_tokens", "completion_tokens")}
+        seconds = max(s for _, _, s, _ in reads)
+        put(d / "moves-listed.json", json.dumps(listed, ensure_ascii=False))  # what Savant wrote, so the checks can be run again without another read
+    agreed, dropped = settle(listed, index, names)
+    stats = {"reviews": sum(1 for r in index.values() if r.get("kind") != "site"), "likely": len(likely), "reads": READS, "listed": len(listed), "kept": len(agreed),
              **{f"by_{via}": sum(m["via"] == via for m in agreed) for via in ("name", "link", "snap")},
              "from_likely": sum(m["review_id"] in set(likely) for m in agreed), "dropped": {k: v for k, v in dropped.items() if v}, "seconds": seconds,
              "cost_usd": cost_usd(usage), "usage": usage, "made_at": int(started)}
@@ -151,7 +172,7 @@ if __name__ == "__main__":
     ap.add_argument("--again", action="store_true", help="check the list Savant wrote last time again, without a new read")
     a = ap.parse_args()
     s = write(a.market, a.key, a.effort, a.again)
-    print(f"{a.market}: Snap picked {s['likely']:,} of {s['reviews']:,} reviews | Savant listed {s['listed']} moves | {s['kept']} passed every check "
+    print(f"{a.market}: Snap picked {s['likely']:,} of {s['reviews']:,} reviews | Savant listed {s['listed']} moves over {s['reads']} reads | {s['kept']} passed every check "
           f"({s['by_name']} told by the name, {s['by_link']} by a second quote from the other business, {s['by_snap']} by Snap agreeing on the name) | "
           f"{s['seconds']} s, ${s['cost_usd']}, "
           f"{s['usage'].get('prompt_tokens'):,} tokens in, {s['usage'].get('completion_tokens'):,} out\n  dropped: {s['dropped']}")

@@ -103,12 +103,18 @@ def standing_of(market):
     return _standing[market][1]
 
 
+def moves_of(market):
+    """The customer moves found in a market, or none if it has not been read for them."""
+    p = market_dir(market) / "moves.json"
+    return json.loads(p.read_text())["moves"] if p.exists() else []
+
+
 def business(market, cid):
     facts, index, st = businesses_of(market)[cid], index_of(market), standing_of(market)
     peers = sum(1 for b in businesses_of(market).values() if b["city"] == facts["city"])
-    briefs, moved = market_dir(market) / "briefs.json", market_dir(market) / "moves.json"
+    briefs = market_dir(market) / "briefs.json"
     brief = json.loads(briefs.read_text())["briefs"].get(cid) if briefs.exists() else None
-    moves = [m for m in json.loads(moved.read_text())["moves"] if cid in (m["from"], m["to"])] if moved.exists() else []
+    moves = [m for m in moves_of(market) if cid in (m["from"], m["to"])]
     return {"cid": cid, **{k: facts[k] for k in ("name", "city", "area", "rating", "reviews_total", "read")},
             "findings": st["findings"], "peers": peers, "rows": st["by_business"].get(cid, []), "brief": brief, "moves": moves}
 
@@ -237,9 +243,9 @@ class Handler(BaseHTTPRequestHandler):
                         point["trend"] = trend(passed, index)
                 return self.market_send(q["market"], a)
             if u.path == "/api/businesses":
-                st = standing_of(q["market"])
+                st, moved = standing_of(q["market"]), collections.Counter(c for m in moves_of(q["market"]) for c in (m["from"], m["to"]))
                 return self.market_send(q["market"], {"findings": st["findings"], "list": [
-                    {"cid": cid, **{k: b[k] for k in ("name", "city", "rating", "reviews_total", "read")}, "stands_out": len(st["by_business"].get(cid, []))}
+                    {"cid": cid, **{k: b[k] for k in ("name", "city", "rating", "reviews_total", "read")}, "stands_out": len(st["by_business"].get(cid, [])), "moves": moved[cid]}
                     for cid, b in businesses_of(q["market"]).items()]})
             if u.path == "/api/business":
                 return self.market_send(q["market"], business(q["market"], q["cid"]))

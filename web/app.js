@@ -94,7 +94,7 @@ function drawSide() {
     const all = (listed[market.slug] || {}).list || [];
     const want = $("filter").value.trim().toLowerCase();
     return list.replaceChildren(...all.filter((b) => !want || b.name.toLowerCase().includes(want)).map((b) => sideRow(b.cid === business, b.name,
-      [several() && b.city, b.rating && `${b.rating}★ from ${num(b.reviews_total)} reviews`, b.stands_out && `stands out on ${b.stands_out}`].filter(Boolean).join(" · "),
+      [several() && b.city, b.rating && `${b.rating}★ from ${num(b.reviews_total)} reviews`, b.stands_out && `stands out on ${b.stands_out}`, b.moves && `${b.moves} customer ${b.moves === 1 ? "move" : "moves"}`].filter(Boolean).join(" · "),
       false, () => { business = b.cid; drawSide(); drawMain(); })));
   }
   const rows = state.asking.map((a) => sideRow(a.id === chosen, a.question,
