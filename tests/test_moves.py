@@ -33,6 +33,8 @@ def test_whatever_the_model_lists_a_move_is_kept_only_if_the_reviews_back_every_
         other = m["to"] if review["cid"] == m["from"] else m["from"]
         if m["via"] == "name":
             assert set(norm(m["called"]).split()) & own[other]
+        elif m["via"] is None:  # matching text cannot show who the other business is: left for Snap to agree or not
+            assert not set(norm(m["called"]).split()) & own[other]
         else:
             there = index[m["link"]["review_id"]]
             assert there["cid"] == other and quote_span(m["link"]["quote"], there["text"]) is not None
@@ -43,3 +45,12 @@ def test_whatever_the_model_lists_a_move_is_kept_only_if_the_reviews_back_every_
 def test_a_word_most_names_share_does_not_tell_a_business_apart():
     own = own_words({f"C{n:03d}": f"{w} Veterinary Clinic" for n, w in enumerate(["Paws", "Claws", "Tails", "Whiskers", "Northgate"], 1)} | {"C006": "Harbour Animal Practice"})
     assert "paws" in own["C001"] and not {"veterinary", "clinic"} & own["C001"] and "hap" in own["C006"]
+
+
+def test_a_name_in_another_script_is_kept_for_a_second_opinion_not_told_by_matching():
+    index = {"C001-R01": {"cid": "C001", "clinic": "Lotus Pond Pet Hospital", "text": "หมอดูแลดีมาก"},
+             "C002-R01": {"cid": "C002", "clinic": "Riverbend Pet Clinic", "text": "รักษาไม่หาย เลยย้ายไปดอกบัว ดีขึ้นมาก"}}
+    move = {"review_id": "C002-R01", "quote": "เลยย้ายไปดอกบัว", "from_business": "C002", "to_business": "C001", "called": "ดอกบัว", "link_review_id": "", "link_quote": "", "why": "no recovery"}
+    kept, dropped = check([move], index, {"C001": "Lotus Pond Pet Hospital", "C002": "Riverbend Pet Clinic"})
+    assert [m["via"] for m in kept] == [None] and not dropped
+    assert check([move | {"called": "ดอกบัว สาขาอื่น"}], index, {"C001": "Lotus Pond Pet Hospital", "C002": "Riverbend Pet Clinic"})[0] == []  # words that are not in the review

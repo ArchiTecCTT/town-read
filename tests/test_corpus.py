@@ -213,3 +213,25 @@ def test_briefs_are_asked_for_in_even_shares_that_cover_every_business_once(n, m
     assert [c for part in parts for c in part] == cids
     assert all(0 < len(part) <= most for part in parts)
     assert not parts or max(map(len, parts)) - min(map(len, parts)) <= len(parts)  # even, so no answer is much longer than another
+
+
+@given(st.lists(st.dictionaries(st.integers(0, 11), st.booleans(), max_size=12), min_size=4, max_size=4))
+def test_briefs_are_asked_for_again_only_where_a_checked_quote_is_missing_and_nothing_backed_is_lost(rounds):
+    from townread.briefs import ENOUGH, TRIES, gather, quoted
+    share = [f"C{k:03d}" for k in range(12)]
+    asked, answers = [], iter(rounds)
+
+    def ask(wanted):
+        asked.append(wanted)
+        return {f"C{k:03d}": {"brief": f"round {len(asked)}", "evidence": [{"quote": "q"}] if backed else []} for k, backed in next(answers).items()}
+
+    kept = {c: {"brief": "kept", "evidence": [{"quote": "q"}]} for c in share[:len(rounds[0]) % 4]}  # some runs start from briefs kept earlier
+    briefs, used = gather(share, ask, kept)
+    assert used == len(asked) <= TRIES and all(briefs[c]["brief"] == "kept" for c in kept)
+    backed = set(kept)
+    for wanted, answer in zip(asked, rounds):
+        assert not set(wanted) & backed                                            # a backed brief is never asked for again
+        backed |= {f"C{k:03d}" for k, ok in answer.items() if ok and f"C{k:03d}" in wanted}
+    assert {c for c, b in briefs.items() if b["evidence"]} == backed               # and never lost
+    assert set(briefs) == set(kept) | {f"C{k:03d}" for wanted, answer in zip(asked, rounds) for k in answer if f"C{k:03d}" in wanted}
+    assert used == TRIES or quoted(briefs) >= ENOUGH * len(share)                  # it stops early only when enough are backed

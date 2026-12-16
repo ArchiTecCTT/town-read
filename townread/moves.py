@@ -13,15 +13,17 @@ of the other business, that names the same one.
 
 Nothing is taken on trust. A move is kept only when:
 - its quote is in the review it cites, word for word, and that review is about one of the two businesses;
-- what the reviewer calls the other business is in the review, and is part of that business's name, or is in the second
-  quote, which must be word for word in a review of that business;
+- what the reviewer calls the other business is in the review, and points to that business in one of three ways: it is
+  part of the business's name; or it is in the second quote, which must be word for word in a review of that business; or,
+  when neither can be shown by matching text, Snap is given only those words and the business's name and agrees they are
+  the same business (reviewers in Bangkok write clinic names in Thai, while the listings are in English);
 - Snap, reading the review alone, agrees on which way the customer went.
 """
 import argparse, collections, concurrent.futures as cf, json, re, time
 
 from . import market_dir
 from .ask import INTRO, cost_usd, key_numbers, savant
-from .audit import SNAP_PRICE, STRICT, THRESHOLD, TWICE, snap, sweep
+from .audit import STRICT, THRESHOLD, TWICE, snap, sweep
 from .corpus import put
 from .verify import norm, quote_span, resolver
 
@@ -60,7 +62,9 @@ def own_words(names: dict[str, str]) -> dict[str, set[str]]:
 
 
 def check(moves: list[dict], index: dict, names: dict[str, str]) -> tuple[list[dict], collections.Counter]:
-    """Keep the moves whose every part can be found in the reviews. Returns (kept, why the others were dropped). No model is called."""
+    """Keep the moves whose quote and whose words for the other business are in the cited review. Returns (kept, why the others were
+    dropped). Each kept move says how the other business is told: "name", "link", or None when matching text cannot show it. No model
+    is called."""
     resolve, own, kept, dropped, seen = resolver(index), own_words(names), [], collections.Counter(), set()
     for m in moves:
         rid, a, b = resolve(m["review_id"]), m["from_business"].strip("[] "), m["to_business"].strip("[] ")
@@ -81,10 +85,8 @@ def check(moves: list[dict], index: dict, names: dict[str, str]) -> tuple[list[d
             lid = resolve(m["link_review_id"])
             there = index.get(lid)
             at = quote_span(m["link_quote"], there["text"]) if there and there["cid"] == other and there.get("kind") != "site" else None
-            if at is None or not any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", norm(m["link_quote"])) for w in said if len(w) >= 4):
-                dropped["the other business could not be told from its name or from a second quote"] += 1
-                continue
-            link, via = {"review_id": lid, "quote": m["link_quote"], "span": list(at)}, "link"
+            if at is not None and any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", norm(m["link_quote"])) for w in said if len(w) >= 4):
+                link, via = {"review_id": lid, "quote": m["link_quote"], "span": list(at)}, "link"
         if (rid, a, b) in seen:
             continue
         seen.add((rid, a, b))
@@ -104,32 +106,52 @@ def candidates(market: str, index: dict) -> dict[str, float]:
     return got
 
 
-def write(market: str, key: int | None = None, effort: str = "high") -> dict:
+SAME = ("Decide whether the words a customer used refer to the business named. Answer yes only if they are that business's name, a short form or "
+        "nickname of it, or the same name written in another language or script. A different business, or words too vague to tell, is a no.")
+
+
+def write(market: str, key: int | None = None, effort: str = "high", again: bool = False) -> dict:
+    """Read the market for moves and check them. `again` checks the list Savant wrote last time instead of asking for a new one."""
     d = market_dir(market)
     index = json.loads((d / "index.json").read_text())
     names = {r["cid"]: r["clinic"] for r in index.values()}
     started = time.time()
     likely = sorted(i for i, p in candidates(market, index).items() if p >= THRESHOLD)
-    out, usage, seconds, _ = savant(INTRO + (d / "corpus.txt").read_text() + RULES + ", ".join(likely), SCHEMA, effort, key, cache_key=f"townread-{market}")
-    kept, dropped = check(out["moves"], index, names)
-    keys = key_numbers() or [None]
-    with cf.ThreadPoolExecutor(40) as ex:  # which way did the customer go? Snap reads the review alone
-        way = list(ex.map(lambda t: snap(index[t[1]["review_id"]]["text"], [CAME if index[t[1]["review_id"]]["cid"] == t[1]["to"] else LEFT],
-                                         keys[t[0] % len(keys)], STRICT), enumerate(kept)))
-    agreed = [m | {"direction": round(p[0], 2)} for m, (p, _) in zip(kept, way) if p[0] >= TWICE]
-    dropped["Snap did not agree on which way the customer went"] = len(kept) - len(agreed)
-    stats = {"reviews": sum(1 for r in index.values() if r.get("kind") != "site"), "likely": len(likely), "listed": len(out["moves"]), "kept": len(agreed),
-             "by_name": sum(m["via"] == "name" for m in agreed), "by_link": sum(m["via"] == "link" for m in agreed),
-             "from_likely": sum(m["review_id"] in set(likely) for m in agreed), "dropped": dict(dropped), "seconds": seconds,
-             "cost_usd": round(cost_usd(usage) + sum(n for _, n in way) * SNAP_PRICE / 1e6, 4), "usage": usage, "made_at": int(started)}
+    if again:
+        listed, before = json.loads((d / "moves-listed.json").read_text()), json.loads((d / "moves.json").read_text())["stats"]
+        usage, seconds = before["usage"], before["seconds"]
+    else:
+        out, usage, seconds, _ = savant(INTRO + (d / "corpus.txt").read_text() + RULES + ", ".join(likely), SCHEMA, effort, key, cache_key=f"townread-{market}")
+        listed = out["moves"]
+        put(d / "moves-listed.json", json.dumps(listed, ensure_ascii=False))  # what Savant wrote, so the checks can be run again without another read
+    kept, dropped = check(listed, index, names)
+    keys, here = key_numbers() or [None], lambda m: index[m["review_id"]]["cid"]
+
+    def second(t):  # Snap, twice: do the reviewer's words name that business (only when matching text could not show it), and which way did the customer go?
+        n, m = t
+        name = 1.0 if m["via"] else snap(f'Words the customer used: "{m["called"]}"\nBusiness: {names[m["from"] if here(m) == m["to"] else m["to"]]}', [""], keys[n % len(keys)], SAME)[0][0]
+        way = snap(index[m["review_id"]]["text"], [CAME if here(m) == m["to"] else LEFT], keys[n % len(keys)], STRICT)[0][0] if name >= THRESHOLD else 0.0
+        return name, way
+
+    with cf.ThreadPoolExecutor(40) as ex:
+        looks = list(ex.map(second, enumerate(kept)))
+    agreed = [m | {"via": m["via"] or "snap", "direction": round(way, 2)} for m, (name, way) in zip(kept, looks) if name >= THRESHOLD and way >= TWICE]
+    dropped["Snap did not agree that the reviewer's words name that business"] = sum(name < THRESHOLD for name, _ in looks)
+    dropped["Snap did not agree on which way the customer went"] = sum(name >= THRESHOLD and way < TWICE for name, way in looks)
+    stats = {"reviews": sum(1 for r in index.values() if r.get("kind") != "site"), "likely": len(likely), "listed": len(listed), "kept": len(agreed),
+             **{f"by_{via}": sum(m["via"] == via for m in agreed) for via in ("name", "link", "snap")},
+             "from_likely": sum(m["review_id"] in set(likely) for m in agreed), "dropped": {k: v for k, v in dropped.items() if v}, "seconds": seconds,
+             "cost_usd": cost_usd(usage), "usage": usage, "made_at": int(started)}
     put(d / "moves.json", json.dumps({"stats": stats, "moves": agreed}, ensure_ascii=False))
     return stats
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("market"); ap.add_argument("--key", type=int); ap.add_argument("--effort", default="high")
+    ap.add_argument("--again", action="store_true", help="check the list Savant wrote last time again, without a new read")
     a = ap.parse_args()
-    s = write(a.market, a.key, a.effort)
+    s = write(a.market, a.key, a.effort, a.again)
     print(f"{a.market}: Snap picked {s['likely']:,} of {s['reviews']:,} reviews | Savant listed {s['listed']} moves | {s['kept']} passed every check "
-          f"({s['by_name']} told by the name, {s['by_link']} by a second quote from the other business) | {s['seconds']} s, ${s['cost_usd']}, "
+          f"({s['by_name']} told by the name, {s['by_link']} by a second quote from the other business, {s['by_snap']} by Snap agreeing on the name) | "
+          f"{s['seconds']} s, ${s['cost_usd']}, "
           f"{s['usage'].get('prompt_tokens'):,} tokens in, {s['usage'].get('completion_tokens'):,} out\n  dropped: {s['dropped']}")
