@@ -2,26 +2,60 @@
 
   python -m townread.server [--port 4340] [--effort low]
 """
-import argparse, collections, itertools, json, mimetypes, re, threading, time
+import argparse, collections, concurrent.futures as cf, json, mimetypes, re, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import DATA, ROOT, market_dir
-from .ask import answer_id, ask, key_numbers
+from .ask import SAVANT_KEYS, answer_id, ask, draft, prompt, savant, savant_keys, schema
+from .audit import reviews_of
+from .english import english
+from .first import first_take
 from .standing import standing, trend
 from .verify import quote_span
 
 WEB = ROOT / "web"
-ASKING: dict[tuple, dict] = {}  # questions still being read: (market, id) -> {question, started, chars, error}
+ASKING: dict[tuple, dict] = {}  # questions still being answered: (market, id) -> {question, started, error, live}; `live` is kept up to date by ask()
 LOCK = threading.Lock()
 EFFORT = "low"
-KEYS = itertools.cycle(key_numbers() or [None])  # spread questions over the keys, so two big reads don't share one limit
 _index: dict[str, tuple] = {}
 _standing: dict[str, tuple] = {}
 BUILDING: dict[str, dict] = {}  # markets being scraped and built: slug -> {request, step, started, error}
 NEW_MARKETS = False  # building a market spends scraping credit, so it is off unless the server is started with --new-markets
 ANONYMOUS = False    # for a public copy: businesses are shown as "Business 014", never by name
 _names: dict[str, tuple] = {}
+_wall: dict[str, tuple] = {}
+_translating: dict[tuple, cf.Future] = {}
+TRANSLATOR = cf.ThreadPoolExecutor(8)
+WARM = False  # with --warm, a market the page is looking at has its prompt read ahead, so its next question starts from the cache
+FRESH = 25 * 60  # seconds a key keeps a prompt cached after reading it, with room to spare (it was still there after 30 minutes idle)
+_read_at: dict[str, float] = {}  # market -> when its key last started reading its prompt
+_read_done: dict[str, float] = {}  # market -> when its key last finished reading it: from then on the prompt is cached there
+
+
+def warm(market):
+    """Have the market's key read its prompt now, unless it did so recently, so that the next question finds it cached.
+    The read asks for no answer; it costs one uncached read of the prompt and a little thinking."""
+    with LOCK:
+        if not WARM or time.time() - _read_at.get(market, 0) < FRESH:
+            return
+        _read_at[market] = time.time()
+    corpus = (market_dir(market) / "corpus.txt").read_text()
+    def work():
+        try:
+            savant(prompt(corpus, "None yet: this request only reads the reviews. Give an empty headline and no points."), schema(), "low",
+                   key_for(market), cache_key=f"townread-{market}")
+            _read_done[market] = time.time()
+        except RuntimeError:  # the question itself will read the prompt then
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
+def key_for(market: str):
+    """The Savant key a market's reads go to, always the same one: each key keeps its own cache, so a market's second question
+    finds its prompt already read."""
+    keys = savant_keys()
+    return keys[zlib.crc32(market.encode()) % len(keys)]
 
 
 DOCTOR = re.compile(r"\b((?i:dr|dra|drh|doc|dok|doctor|dokter|doktor)\.?)[ \t]+[A-Z][\w'’-]+(?:[ \t]+[A-Z][\w'’-]+)?")
@@ -161,7 +195,7 @@ def build(request):
 
     def work():
         try:
-            _, plan = create(request, lambda text: job.__setitem__("step", text), key=next(KEYS), slug=slug)
+            _, plan = create(request, lambda text: job.__setitem__("step", text), key=key_for(slug), slug=slug)
             for q in plan["questions"][:2]:
                 start(slug, " ".join(q.split())[:400])
             with LOCK:
@@ -175,8 +209,62 @@ def build(request):
 
 def state(market):
     with LOCK:
-        asking = [{"id": i, **a} for (m, i), a in ASKING.items() if m == market]
+        jobs = [(i, a) for (m, i), a in ASKING.items() if m == market]
+    asking = [{"id": i, "question": a["question"], "started": a["started"], "chars": len(a["live"].get("text") or ""), "error": a["error"],
+               "stage": a["live"].get("stage", "reading")} for i, a in jobs]
     return {"answers": answers_of(market), "asking": asking, "now": time.time()}
+
+
+def live(market, aid, since=0):
+    """What a question being answered has so far: Savant's draft as it is written, then the checked draft and the reviews passing its tests.
+    None when the question is not being answered here."""
+    with LOCK:
+        job = ASKING.get((market, aid))
+    if job is None:
+        return None
+    lv = job["live"]
+    stage = lv.get("stage", "reading")
+    shown = lv.get("draft") if stage in ("counting", "correcting") else draft(lv.get("text") or "", whole_strings=ANONYMOUS)
+    passes = list(lv.get("passes") or [])
+    since = max(0, min(since, len(passes)))
+    first = lv.get("first") if stage in ("reading", "writing") else None  # Savant's first take stands in until the full answer is checked
+    return {"stage": stage, "started": job["started"], "now": time.time(), "draft": shown or {"headline": "", "points": []},
+            "checked": lv.get("checked", 0), "of": lv.get("of", 0), "passes": passes[since:], "next": len(passes)} | (
+        {"error": job["error"]} if job["error"] else {}) | ({"first": first} if first else {})
+
+
+def wall(market):
+    """Every customer review of a market once: cities in the market's own order, each business's reviews together, the same order every time."""
+    p = market_dir(market) / "index.json"
+    stamp = p.stat().st_mtime
+    if _wall.get(market, (None,))[0] != stamp:
+        index = index_of(market)
+        meta = market_dir(market) / "meta.json"
+        cities = list((json.loads(meta.read_text()).get("cities") or {}) if meta.exists() else {})
+        number = lambda i: tuple(int(n) for n in re.findall(r"\d+", i))
+        by_city: dict[str, list] = {}
+        for i in sorted(reviews_of(index), key=number):
+            by_city.setdefault(index[i].get("city") or "", []).append(i)
+        order = [c for c in cities if c in by_city] + [c for c in by_city if c not in cities]
+        _wall[market] = (stamp, {"cities": [{"city": c, "ids": by_city[c]} for c in order]})
+    return _wall[market][1]
+
+
+def english_of(market, rid):
+    """A review in English, asked of Savant once and kept, so the second time it is answered at once, after a restart too.
+    Two readers opening the same review at once share one request."""
+    text = index_of(market)[rid]["text"]
+    with LOCK:
+        job = _translating.get((market, rid))
+        if job is None:
+            keys = savant_keys()
+            job = _translating[market, rid] = TRANSLATOR.submit(english, market, rid, text, keys[zlib.crc32(rid.encode()) % len(keys)])
+    try:
+        return job.result()
+    finally:
+        with LOCK:
+            if _translating.get((market, rid)) is job:
+                _translating.pop((market, rid))
 
 
 def start(market, question):
@@ -184,17 +272,29 @@ def start(market, question):
     with LOCK:
         if (market, aid) in ASKING and not ASKING[market, aid].get("error"):
             return aid
-        job = ASKING[market, aid] = {"question": question, "started": time.time(), "chars": 0, "error": None}
+        job = ASKING[market, aid] = {"question": question, "started": time.time(), "error": None, "live": {"stage": "reading"}}
+        cached = time.time() - _read_done.get(market, 0) < FRESH or any(  # read lately, or another question is already past its read
+            m == market and a["live"].get("stage") != "reading" for (m, _), a in ASKING.items())
+        _read_at[market] = time.time()
+
+    def take():  # a short first answer from the cached prompt, to show while the full one is read, counted and corrected
+        try:
+            job["live"]["first"] = first_take(market, question, key_for(market), index=index_of(market))
+        except Exception:  # the full answer is on its way whatever happens here
+            pass
 
     def work():
         try:
-            ask(market, question, EFFORT, key=next(KEYS), on_progress=lambda n: job.__setitem__("chars", n))
+            out = ask(market, question, EFFORT, key=key_for(market), live=job["live"])
+            _read_done[market] = max(_read_done.get(market, 0), out["asked_at"] + out["seconds"])
             with LOCK:
                 ASKING.pop((market, aid), None)
         except Exception as e:  # shown on the page next to the question
             job["error"] = str(e)[:300]
 
     threading.Thread(target=work, daemon=True).start()
+    if cached:  # uncached, the first take would read the whole prompt a second time and come no sooner than the answer
+        threading.Thread(target=take, daemon=True).start()
     return aid
 
 
@@ -209,7 +309,8 @@ class Handler(BaseHTTPRequestHandler):
         if ANONYMOUS:
             clean = nameless(market)
             body = hide_names(body, clean)
-            shown = isinstance(body, dict) and [e for point in body.get("points", []) for e in point.get("evidence", [])] + body.get("moves", [])
+            points = isinstance(body, dict) and body.get("points", []) + [p for part in ("draft", "first") for p in (body.get(part) or {}).get("points") or []]
+            shown = isinstance(body, dict) and [e for point in points for e in point.get("evidence", [])] + body.get("moves", [])
             for e in shown or []:  # the quote moved inside its review when names changed length: find it again
                 if e.get("span") and e["review_id"] in index_of(market):
                     e["span"] = quote_span(e["quote"], clean(index_of(market)[e["review_id"]]["text"]))
@@ -230,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
                         per_city[v.get("city") or ""] -= 1  # a website passage is not a review
                 return self.market_send(q["market"], {"names": {v["cid"]: v["clinic"] for v in index.values()}, "reviews_by_city": per_city})
             if u.path == "/api/state":
+                if (market_dir(q["market"]) / "corpus.txt").exists():
+                    warm(q["market"])
                 return self.market_send(q["market"], state(q["market"])) if (market_dir(q["market"]) / "businesses.json").exists() else self.send(200, state(q["market"]))
             if u.path == "/api/answer":
                 folder = market_dir(q["market"]) / "answers"
@@ -237,8 +340,10 @@ class Handler(BaseHTTPRequestHandler):
                 if p.resolve().parent != folder.resolve() or not p.exists():
                     return self.send(404, {"error": "no such answer"})
                 a, index = json.loads(p.read_text()), index_of(q["market"])
-                for point in a["points"]:  # the ids and scores behind a count stay on the server; the page gets the trend they imply
-                    passed, _ = point.pop("support_checked", None), point.pop("support_scores", None)
+                for point in a["points"]:  # the scores behind a count stay on the server; the page gets the reviews counted and the trend they imply
+                    passed, _, _ = point.pop("support_checked", None), point.pop("support_scores", None), point.pop("support_strict", None)
+                    if passed is not None and "counted" in point:
+                        point["lit"] = passed
                     if passed is not None and not point.get("business"):
                         point["trend"] = trend(passed, index)
                 return self.market_send(q["market"], a)
@@ -247,6 +352,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.market_send(q["market"], {"findings": st["findings"], "list": [
                     {"cid": cid, **{k: b[k] for k in ("name", "city", "rating", "reviews_total", "read")}, "stands_out": len(st["by_business"].get(cid, [])), "moves": moved[cid]}
                     for cid, b in businesses_of(q["market"]).items()]})
+            if u.path == "/api/wall":
+                warm(q["market"])
+                return self.market_send(q["market"], wall(q["market"]))
+            if u.path == "/api/live":
+                now = live(q["market"], q.get("id", ""), int(q.get("since") or 0))
+                if now is None:
+                    folder = market_dir(q["market"]) / "answers"
+                    done = (folder / f"{q.get('id', '')}.json").resolve().parent == folder.resolve() and (folder / f"{q.get('id', '')}.json").exists()
+                    return self.send(404, {"error": "done" if done else "no such question"})
+                return self.market_send(q["market"], now)
+            if u.path == "/api/english":
+                try:
+                    return self.market_send(q["market"], {"english": english_of(q["market"], q["id"])})
+                except RuntimeError as e:  # Savant failed; asking again may work
+                    return self.send(502, {"error": str(e)[:300]})
             if u.path == "/api/business":
                 return self.market_send(q["market"], business(q["market"], q["cid"]))
             if u.path == "/api/reviews":
@@ -293,6 +413,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--port", type=int, default=4340); ap.add_argument("--effort", default="low")
     ap.add_argument("--new-markets", action="store_true", help="let the page build new markets, which spends scraping credit")
     ap.add_argument("--anonymous", action="store_true", help="show businesses as numbers, never by name, for a public copy")
-    a = ap.parse_args(); EFFORT = a.effort; NEW_MARKETS = a.new_markets; ANONYMOUS = a.anonymous
+    ap.add_argument("--warm", action="store_true", help="read a market's prompt ahead while the page looks at it, so questions start from the cache")
+    ap.add_argument("--savant-keys", help="the numbered keys Savant may use, like 3,4,5 (default: every key set); Snap uses every key")
+    a = ap.parse_args(); EFFORT = a.effort; NEW_MARKETS = a.new_markets; ANONYMOUS = a.anonymous; WARM = a.warm
+    SAVANT_KEYS[:] = [int(k) for k in (a.savant_keys or "").split(",") if k.strip()]
     print(f"Town Read on http://127.0.0.1:{a.port}")
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

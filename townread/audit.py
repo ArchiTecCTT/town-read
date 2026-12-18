@@ -95,24 +95,39 @@ def judge_many(pairs, workers=40):
     return [p[0] for p, _ in out], sum(n for _, n in out)
 
 
+def reviews_of(index: dict) -> list[str]:
+    """The ids of a market's customer reviews: a business's own website is not a customer."""
+    return sorted(i for i in index if index[i].get("kind") != "site")
+
+
+def scope(answer: dict, index: dict, ids: list[str] | None = None):
+    """Settle what each point is counted among: a point about one business among that business's reviews only, one about one city
+    among that city's. Writes the settled `business` and `city` into the points (doing it twice changes nothing) and returns
+    (reviews per city, reviews per business, [per point: whether a review is inside it])."""
+    per_city: dict[str, int] = {}
+    per_business: dict[str, int] = {}
+    for i in reviews_of(index) if ids is None else ids:
+        per_city[index[i].get("city") or ""] = per_city.get(index[i].get("city") or "", 0) + 1
+        per_business[index[i].get("cid")] = per_business.get(index[i].get("cid"), 0) + 1
+    inside = []
+    for point in answer.get("points", []):
+        business = (re.search(r"C\d{3,4}", point.get("business") or "") or [""])[0]
+        business = point["business"] = business if business in per_business else ""
+        city = point["city"] = point.get("city") if not business and point.get("city") in per_city and len(per_city) > 1 else ""
+        inside.append(lambda i, b=business, c=city: index[i].get("cid") == b if b else (not c or index[i].get("city") == c))
+    return per_city, per_business, inside
+
+
 def tally(answer: dict, index: dict, ids: list[str], probs: list[list[float]]) -> dict:
     """Write the counts into the answer: per point, the reviews that pass its test, in total and by city.
     A point about one business is counted among that business's reviews only, and a point about one city among that city's."""
     points = answer.get("points", [])
-    per_city: dict[str, int] = {}
-    per_business: dict[str, int] = {}
-    for i in ids:
-        per_city[index[i].get("city") or ""] = per_city.get(index[i].get("city") or "", 0) + 1
-        per_business[index[i].get("cid")] = per_business.get(index[i].get("cid"), 0) + 1
+    per_city, per_business, inside = scope(answer, index, ids)
     listed_total = counted_total = 0
     resolve = resolver(index)
     for n, point in enumerate(points):
-        business = (re.search(r"C\d{3,4}", point.get("business") or "") or [""])[0]
-        business = point["business"] = business if business in per_business else ""
-        city = point.get("city") if not business and point.get("city") in per_city and len(per_city) > 1 else ""
-        point["city"] = city
-        inside = lambda i: index[i].get("cid") == business if business else (not city or index[i].get("city") == city)
-        hits = [(i, p[n]) for i, p in zip(ids, probs) if p[n] >= SURE and inside(i)]
+        business, city = point["business"], point["city"]
+        hits = [(i, p[n]) for i, p in zip(ids, probs) if p[n] >= SURE and inside[n](i)]
         passed = [i for i, _ in hits]
         asked = "support" in point
         listed = {resolve(i) for i in point.pop("support", [])} & set(index)
@@ -127,16 +142,53 @@ def tally(answer: dict, index: dict, ids: list[str], probs: list[list[float]]) -
     return {"support_listed": listed_total, "support_counted": counted_total}
 
 
-def count_support(answer: dict, index: dict) -> dict:
-    """Have Snap read every review of the market against every point's test, and write the counts into the answer."""
-    tests = [p.get("test") or f"{p['title']}. {p['detail']}" for p in answer.get("points", [])]
+def count_support(answer: dict, index: dict, on_pass=None, on_checked=None, workers: int = 60) -> dict:
+    """Have Snap read every review of the market against every point's test, twice, and write the counts into the answer.
+    A review that passes the first look is read again at once, alone, under the stricter instruction, so each pass is known as soon as it
+    is sure: `on_pass(point number, review id)` is called for exactly the passes the stored count holds, and `on_checked(reviews read)` as
+    the first look goes. The quoted reviews are read first, because they are the likeliest to pass."""
+    points = answer.get("points", [])
+    tests = [p.get("test") or f"{p['title']}. {p['detail']}" for p in points]
     if not tests:
         return {}
-    ids = sorted(i for i in index if index[i].get("kind") != "site")  # reviews only: a business's own website is not a customer
-    started = time.time()
-    probs, tokens = sweep([index[i]["text"] for i in ids], tests)
-    first = tally(answer, index, ids, probs) | {"snap_tokens": tokens, "snap_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4), "snap_seconds": round(time.time() - started)}
-    return first | second_look(answer, index)
+    ids = reviews_of(index)
+    _, _, inside = scope(answer, index, ids)
+    quoted = {e["review_id"] for p in points for e in p.get("evidence", [])}
+    order = sorted(ids, key=lambda i: i not in quoted)
+    groups = [order[n:n + BATCH] for n in range(0, len(order), BATCH)]
+    keys, started, lock = key_numbers() or [None], time.time(), threading.Lock()
+    probs, strict, tokens, seen = {}, {}, [0, 0], [0]
+
+    def look_again(i, ns, key):
+        ps, used = snap(index[i]["text"], [tests[n] for n in ns], key, STRICT)
+        with lock:
+            tokens[1] += used
+            strict.update({(i, n): p for n, p in zip(ns, ps)})
+        for n, p in zip(ns, ps):
+            if p >= TWICE and on_pass:
+                on_pass(n, i)
+
+    with cf.ThreadPoolExecutor(workers) as first, cf.ThreadPoolExecutor(max(1, workers // 2)) as second:
+        reads = {first.submit(snap_many, [index[i]["text"] for i in g], tests, keys[k % len(keys)]): g for k, g in enumerate(groups)}
+        later = []
+        for done in cf.as_completed(reads):
+            rows, used = done.result()
+            tokens[0] += used
+            for i, row in zip(reads[done], rows):
+                probs[i] = row
+                ns = [n for n, p in enumerate(row) if p >= SURE and inside[n](i)]
+                if ns:
+                    later.append(second.submit(look_again, i, ns, keys[len(later) % len(keys)]))
+            seen[0] += len(reads[done])
+            if on_checked:
+                on_checked(seen[0])
+        first_seconds = round(time.time() - started)
+        for f in later:
+            f.result()
+    counted = tally(answer, index, ids, [probs[i] for i in ids]) | keep_twice(answer, index, strict)
+    return counted | {"snap_tokens": tokens[0], "snap_cost_usd": round(tokens[0] * SNAP_PRICE / 1e6, 4), "snap_seconds": first_seconds,
+                      "second_look_reviews": len(later), "second_look_seconds": round(time.time() - started) - first_seconds,
+                      "second_look_cost_usd": round(tokens[1] * SNAP_PRICE / 1e6, 4)}
 
 
 _s, _i = {"type": "string"}, {"type": "integer"}
@@ -233,16 +285,23 @@ def second_look(answer: dict, index: dict) -> dict:
     with cf.ThreadPoolExecutor(60) as ex:
         out = list(ex.map(lambda t: snap(index[t[1][0]]["text"], [test(n) for n in t[1][1]], keys[t[0] % len(keys)], STRICT), enumerate(items)))
     strict = {(i, n): p for (i, ns), (ps, _) in zip(items, out) for n, p in zip(ns, ps)}
-    for n, p in points:
+    tokens = sum(n for _, n in out)
+    return keep_twice(answer, index, strict, [n for n, _ in points]) | {
+        "second_look_reviews": len(items), "second_look_seconds": round(time.time() - started), "second_look_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4)}
+
+
+def keep_twice(answer: dict, index: dict, strict: dict, which: list[int] | None = None) -> dict:
+    """Keep, in each point (or the points numbered in `which`), only the counted reviews whose second look, `strict[(review id, point number)]`, passes."""
+    for n, p in enumerate(answer["points"]):
+        if which is not None and n not in which or "support_checked" not in p:
+            continue
         keep = [(i, s, strict[(i, n)]) for i, s in zip(p["support_checked"], p["support_scores"]) if strict.get((i, n), 0) >= TWICE]
         by_city: dict[str, int] = {}
         for i, _, _ in keep:
             by_city[index[i].get("city") or ""] = by_city.get(index[i].get("city") or "", 0) + 1
         p["counted"] |= {"reviews": len(keep), "by_city": by_city, "first_look": len(p["support_checked"])}
         p["support_checked"], p["support_scores"], p["support_strict"] = [i for i, _, _ in keep], [s for _, s, _ in keep], [round(t, 2) for _, _, t in keep]
-    tokens = sum(n for _, n in out)
-    return {"support_counted": sum(p["counted"]["reviews"] for p in answer["points"] if "counted" in p), "second_look_reviews": len(items),
-            "second_look_seconds": round(time.time() - started), "second_look_cost_usd": round(tokens * SNAP_PRICE / 1e6, 4)}
+    return {"support_counted": sum(p["counted"]["reviews"] for p in answer["points"] if "counted" in p)}
 
 
 def undo_correction(answer: dict) -> None:

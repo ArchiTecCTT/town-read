@@ -31,7 +31,28 @@
     <ol id="list"></ol>
   </nav>
   <section class="pane">
-    <div class="scroll" id="scroll"><div class="answer" id="answer"></div></div>
+    <div class="scroll" id="scroll">
+      <article class="answer" id="answer">
+        <header class="top">
+          <h1 id="title"></h1>
+          <button type="button" class="plain" id="checks" hidden>How it was checked</button>
+        </header>
+        <p class="sub" id="sub" hidden></p>
+        <p class="headline" id="headline" hidden></p>
+        <ul class="quotes lead" id="lead" hidden></ul>
+        <div class="wall" id="wall" hidden>
+          <canvas role="img" aria-label="Every review of this market, one dot each"></canvas>
+          <div class="cities" id="cities"></div>
+          <div class="tip" hidden></div>
+        </div>
+        <div class="read" id="read" hidden>
+          <ol class="findings" id="findings"></ol>
+          <ul class="quotes" id="quotes"></ul>
+        </div>
+        <p class="waiting" id="waiting" hidden></p>
+        <button type="button" class="plain" id="act" hidden></button>
+      </article>
+    </div>
     <form class="composer" id="composer">
       <input id="question" name="question" type="text" autocomplete="off" maxlength="400" placeholder="Ask anything about this market" aria-label="Ask anything about this market">
       <button type="submit" aria-label="Ask">
@@ -41,7 +62,7 @@
     <p class="problem" id="problem" role="alert" hidden></p>
   </section>
 </main>
-<dialog id="review" aria-labelledby="review-title">
+<dialog id="review" aria-labelledby="review-title" autofocus>
   <header>
     <div>
       <h3 id="review-title"></h3>
@@ -54,7 +75,16 @@
   <p id="review-text"></p>
   <p id="review-english" hidden></p>
 </dialog>
-<dialog id="new" aria-labelledby="new-title">
+<dialog id="checked" aria-labelledby="checked-title" autofocus>
+  <header>
+    <div><h3 id="checked-title">How it was checked</h3></div>
+    <button type="button" id="checked-close" aria-label="Close">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+    </button>
+  </header>
+  <dl id="checked-list"></dl>
+</dialog>
+<dialog id="new" aria-labelledby="new-title" autofocus>
   <header>
     <div><h3 id="new-title">New market</h3></div>
     <button type="button" id="new-close" aria-label="Close">
@@ -70,6 +100,7 @@
     <p class="problem" id="new-problem" role="alert" hidden></p>
   </form>
 </dialog>
+<script src="wall.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
