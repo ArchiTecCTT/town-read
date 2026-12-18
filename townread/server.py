@@ -29,33 +29,38 @@ _translating: dict[tuple, cf.Future] = {}
 TRANSLATOR = cf.ThreadPoolExecutor(8)
 WARM = False  # with --warm, a market the page is looking at has its prompt read ahead, so its next question starts from the cache
 FRESH = 25 * 60  # seconds a key keeps a prompt cached after reading it, with room to spare (it was still there after 30 minutes idle)
-_read_at: dict[str, float] = {}  # market -> when its key last started reading its prompt
-_read_done: dict[str, float] = {}  # market -> when its key last finished reading it: from then on the prompt is cached there
+_read_at: dict[str, float] = {}  # market -> when its keys last read its prompt
 
 
 def warm(market):
-    """Have the market's key read its prompt now, unless it did so recently, so that the next question finds it cached.
-    The read asks for no answer; it costs one uncached read of the prompt and a little thinking."""
+    """Have the market's two keys read its prompt now, unless they did so recently, so that the next question finds it cached on both.
+    The read asks for no answer; on each key it costs one uncached read of the prompt and a little thinking."""
     with LOCK:
         if not WARM or time.time() - _read_at.get(market, 0) < FRESH:
             return
         _read_at[market] = time.time()
     corpus = (market_dir(market) / "corpus.txt").read_text()
-    def work():
+    def work(key):
         try:
             savant(prompt(corpus, "None yet: this request only reads the reviews. Give an empty headline and no points."), schema(), "low",
-                   key_for(market), cache_key=f"townread-{market}")
-            _read_done[market] = time.time()
+                   key, cache_key=f"townread-{market}")
         except RuntimeError:  # the question itself will read the prompt then
             pass
-    threading.Thread(target=work, daemon=True).start()
+    for key in set(keys_for(market)):
+        threading.Thread(target=work, args=(key,), daemon=True).start()
+
+
+def keys_for(market: str):
+    """The two Savant keys a market's reads go to, always the same two: the first for its answers, the second for first takes.
+    Each key keeps its own cache, so a market's second question finds its prompt already read; and each has its own limit of
+    tokens a minute, which two reads of a large market at once would not fit under."""
+    keys = savant_keys()
+    n = zlib.crc32(market.encode()) % len(keys)
+    return keys[n], keys[(n + 1) % len(keys)]
 
 
 def key_for(market: str):
-    """The Savant key a market's reads go to, always the same one: each key keeps its own cache, so a market's second question
-    finds its prompt already read."""
-    keys = savant_keys()
-    return keys[zlib.crc32(market.encode()) % len(keys)]
+    return keys_for(market)[0]
 
 
 DOCTOR = re.compile(r"\b((?i:dr|dra|drh|doc|dok|doctor|dokter|doktor)\.?)[ \t]+[A-Z][\w'’-]+(?:[ \t]+[A-Z][\w'’-]+)?")
@@ -273,28 +278,24 @@ def start(market, question):
         if (market, aid) in ASKING and not ASKING[market, aid].get("error"):
             return aid
         job = ASKING[market, aid] = {"question": question, "started": time.time(), "error": None, "live": {"stage": "reading"}}
-        cached = time.time() - _read_done.get(market, 0) < FRESH or any(  # read lately, or another question is already past its read
-            m == market and a["live"].get("stage") != "reading" for (m, _), a in ASKING.items())
         _read_at[market] = time.time()
 
-    def take():  # a short first answer from the cached prompt, to show while the full one is read, counted and corrected
+    def take():  # a short first answer, to show while the full one is read, counted and corrected; soonest when the prompt is cached on its key
         try:
-            job["live"]["first"] = first_take(market, question, key_for(market), index=index_of(market))
+            job["live"]["first"] = first_take(market, question, keys_for(market)[1], index=index_of(market))
         except Exception:  # the full answer is on its way whatever happens here
             pass
 
     def work():
         try:
-            out = ask(market, question, EFFORT, key=key_for(market), live=job["live"])
-            _read_done[market] = max(_read_done.get(market, 0), out["asked_at"] + out["seconds"])
+            ask(market, question, EFFORT, key=key_for(market), live=job["live"])
             with LOCK:
                 ASKING.pop((market, aid), None)
         except Exception as e:  # shown on the page next to the question
             job["error"] = str(e)[:300]
 
     threading.Thread(target=work, daemon=True).start()
-    if cached:  # uncached, the first take would read the whole prompt a second time and come no sooner than the answer
-        threading.Thread(target=take, daemon=True).start()
+    threading.Thread(target=take, daemon=True).start()
     return aid
 
 

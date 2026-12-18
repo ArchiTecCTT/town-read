@@ -1,6 +1,6 @@
 # How right is it?
 
-Run 2026-12-16 and 17. Every number here comes from a script in `bench/` and can be run again.
+Run 2026-12-16 to 18. Every number here comes from a script in `bench/` and can be run again.
 
 ## The short version
 
@@ -18,6 +18,7 @@ Run 2026-12-16 and 17. Every number here comes from a script in `bench/` and can
 | Does the same request always come back the same? | No. One answer can be complete and the next cut short, so every step checks what came back and asks again for what is missing. | [8](#8-savants-answers-vary-from-one-request-to-the-next) |
 | Does finding who takes whose customers need the whole market? | No. From only the reviews Snap picked, Savant finds as many moves. From six cities in one prompt it finds far fewer than from the cities one at a time. | [9](#9-who-takes-whose-customers) |
 | Does a sample miss the rare things? | No. Windows of 200K and 1M tokens named as many rare, repeated things as the whole market, because Snap's count does the checking. | [10](#10-rare-things-does-a-sample-miss-them) |
+| How long until an answer shows? | A first take in 19 to 76 seconds from a cached prompt. The checked answer in 1.5 to 15 minutes: the wait before its first word is Savant thinking, and it ran from 84 to 642 seconds on the same question. | [11](#11-how-long-until-something-shows) |
 
 So Town Read uses each model for what it is good at. Savant reads the market and says what the findings are, in whose words. Snap reads every review, twice, and says how many.
 
@@ -348,6 +349,37 @@ A common theme shows in any sample. A thing said by 10 reviews in 32,454 should 
 - **What the whole read's findings looked like:** teeth pulled beyond the agreed plan (14 reviews); a cat's whiskers cut off in grooming (11 reviews); an owned pet's ear tipped like a stray's (14 reviews); ear cut or tipped without consent (10 reviews); the vet's answer is 'google it' (14 reviews). From the windows: pressure to delete negative reviews (11 reviews); premature euthanasia suggestions (32 reviews); negative reviews deleted or hidden (13 reviews); expired medicine dispensed (12 reviews); a dead pet returned in a plastic or trash bag (3 reviews); the pet goes missing while at the clinic (31 reviews); a surcharge for arriving late (28 reviews); cash only, no card or transfer (23 reviews).
 - One run per window and three questions, so the order of the rows means little. What the table supports is that no row is far ahead.
 
+## 11. How long until something shows
+
+Run 2026-12-18, at low thinking effort.
+
+**Reading is quick once the prompt is cached. Thinking is the wait.** Given a question that needs no thought, Savant answers from a cached prompt in 6 seconds (Metro Manila, 639K tokens) and 15 seconds (six cities, 3.71M tokens). The six-city prompt takes 104 seconds when it is not cached. A real question about Metro Manila, from the same cached prompt, took 341 seconds to its first word, with 24,584 tokens of thinking. Nothing is sent while Savant thinks, so there is nothing to show.
+
+**The same question, four times.** "Why do pet owners leave their vet and never come back?", six cities, cached prompt:
+
+| Run | Tokens of thinking | First word | Findings | Count finished | Reviews counted |
+|---|---|---|---|---|---|
+| 1 | 13,665 | 217 s | 5 | 425 s | 7,765 |
+| 2 | not kept | 158 s | 6 | 377 s | 8,362 |
+| 3 | 52,592 | 643 s | 8 | 862 s | 9,742 |
+| 4 | 5,479 | 86 s | 8 | 300 s | 8,669 |
+
+The wait follows the thinking, and the thinking varies almost tenfold on one question. The count is steady: 195 to 205 seconds each time, for Snap to read 32,454 reviews against every finding and the ones that pass a second time. The findings differ from run to run as well (section 8).
+
+**So the page shows a first take.** A second, short request goes out at the same moment: one sentence and three things, each with one quote, checked like any other. Asked directly from a cached prompt it took 19, 49 and 25 seconds on Metro Manila and 76 and 46 seconds on six cities, and all 15 quotes were found word for word. Through the page it showed after 32 seconds on Metro Manila and after 31 and 38 seconds on six cities. It goes to another key: two reads of the six-city prompt in one minute pass a key's limit of 5.5M tokens a minute, and the first take then waits behind the answer.
+
+**What reaches the page** (`bench/live.py`, one run each):
+
+| Market | Tokens in the prompt | First finding on the page | Checked answer |
+|---|---|---|---|
+| Sydney, not cached | 697,032 | 135 s | 193 s |
+| Sydney, cached | 697,032 | 33 s | 84 s |
+| Ho Chi Minh City, read ahead by the server | 822,001 | 99 s | 149 s |
+| Six cities, not cached | 3,710,767 | 393 s | 600 s |
+| Six cities, cached | 3,710,767 | 153 s | 317 s |
+
+In every run the reviews the page lit while Snap counted added up, finding by finding, to the counts in the stored answer. A whole review is put into English in 8 to 22 seconds the first time it is opened, and at once after that.
+
 ## Limits
 
 - **Savant runs at a fixed temperature of 1**, so its numbers move between runs. Most Savant rows are one run.
@@ -376,6 +408,8 @@ uv run --with numpy python -m bench.absence sea
 uv run --with numpy python -m bench.smallwindow sea dc74c2 b4f8cf 02257c ec2b13 c55e76 e42757 a03f9e 2dd5f3
 uv run --with numpy python -m bench.rare sea
 python -m bench.movesnarrow bangkok --runs 2
+python -m townread.first sea "Which clinics do reviewers trust most with emergencies at night?"   # a first take, timed
+python -m bench.live sydney "What do owners say about pain relief?" --port 4340   # what reaches the page, from Ask to the checked answer
 ```
 
 `bench.gold`, `bench.second`, `bench.counts` and `bench.fair` need `ANTHROPIC_API_KEY`. `bench.retrieval`, `bench.rank` and `bench.fair` need `OPENAI_API_KEY` for the search.

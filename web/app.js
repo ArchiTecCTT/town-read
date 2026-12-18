@@ -10,8 +10,9 @@ const clip = (text, n) => (text.length > n ? `${text.slice(0, n).trimEnd()}…` 
 const bare = (quote) => quote.replace(/^["“]|["”]$/g, "");
 const were = (n) => (n === 1 ? "was" : "were");
 // An answer's whole cost and time: the read, the count and the correction.
-const cost = (a) => a.cost_usd + (a.checks.snap_cost_usd || 0) + (a.checks.revise_cost_usd || 0);
-const time = (a) => a.seconds + (a.checks.snap_seconds || 0) + (a.checks.revise_seconds || 0);
+const summed = (a, end) => Object.entries(a.checks).reduce((n, [k, v]) => n + (k.endsWith(end) ? v || 0 : 0), 0);  // the read plus every check after it
+const cost = (a) => a.cost_usd + summed(a, "_cost_usd");
+const time = (a) => a.total_seconds || a.seconds + summed(a, "_seconds");
 
 let markets = [];
 let canAdd = false;
@@ -164,7 +165,7 @@ function drawCities() {
 function drawWall(quick) {
   if (!sheet.wall) return;
   const row = sheet.rows[picked];
-  wall.show({ lit: row ? row.lit : [], quoted: row ? row.quotes.map((q) => q.e.review_id) : [], checked: sheet.checked }, quick);
+  wall.show({ lit: row ? row.lit : [], quoted: row ? row.quotes.map((q) => q.e.review_id) : [], checked: sheet.checked, reading: sheet.reading }, quick);
   drawCities();
 }
 function drawOpen() {
@@ -245,7 +246,7 @@ function liveSheet(q, d, passes, have) {
       correcting: `Savant is rewriting its answer to agree with the counts · ${t}` }[stage];
   const counting = stage === "counting" || stage === "correcting";
   const headline = first ? first.headline : d && d.draft.headline;
-  return { key: `${market.slug}:${q.id}`, title: q.question, sub, headline: headline ? named(headline) : null, wall: true,
+  return { key: `${market.slug}:${q.id}`, title: q.question, sub, headline: headline ? named(headline) : null, wall: true, reading: stage === "reading",
     checked: stage === "counting" ? d.checked / Math.max(1, d.of) : 1,
     rows: (first ? first.points : full).map((p, n) => ({ id: p.test || p.title, title: named(p.title), detail: named(p.detail || ""),
       count: counting ? `${num((passes[n] || []).length)} reviews` : "", lit: first ? [] : passes[n] || [], quotes: quotesOf(p.evidence || [], have) })) };

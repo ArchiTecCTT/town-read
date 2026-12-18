@@ -10,7 +10,7 @@ function makeWall(box, { open, hint, laid }) {
   let lit = new Set(), quoted = new Set(), checked = 1;
   const level = new Map();  // review id -> how lit it is drawn right now, 0 to 1
   let moves = new Map();    // review id -> {from, to, start, length}: dots on their way in or out
-  let frame = 0, over = null, wanted = 0, asked = null;
+  let frame = 0, over = null, wanted = 0, asked = null, reading = 0;  // reading: when Savant began to read, while it still is
 
   // The largest dots that fit: one city spans the full width, several share it with even gaps between them.
   function layout() {
@@ -24,7 +24,7 @@ function makeWall(box, { open, hint, laid }) {
         if (r * p <= 232) found = { p, r, gap: 0 };
         continue;
       }
-      for (let r = Math.floor(232 / p); r >= Math.floor(120 / p) && !found; r--) {
+      for (let r = Math.floor(368 / p); r >= Math.floor(120 / p) && !found; r--) {  // several cities may stand taller, to keep their dots large enough to see and to hit
         const used = cities.reduce((n, c) => n + Math.ceil(c.ids.length / r), 0) * p, gap = (width - used) / (cities.length - 1);
         if (gap >= 18 && (gap <= 72 || p === 2)) found = { p, r, gap };
       }
@@ -64,6 +64,16 @@ function makeWall(box, { open, hint, laid }) {
     frame = 0;
     ctx.clearRect(0, 0, width, height);
     ctx.drawImage(base, 0, 0, width, height);
+    if (reading && !still.matches) {  // while Savant reads, a soft band of light crosses the wall: the dots under it are drawn again, brightest mid-band
+      const band = Math.max(160, width * 0.14), left = ((now - reading) % 3600) / 3600 * (width + band) - band, k = base.width / width;
+      for (let n = 0; n < 8; n++) {
+        const x = Math.max(0, left + n * band / 8), w = Math.min(width, left + (n + 1) * band / 8) - x;
+        if (w <= 0) continue;
+        ctx.globalAlpha = Math.sin(Math.PI * (n + 0.5) / 8);
+        for (let twice = 0; twice < 2; twice++) ctx.drawImage(base, x * k, 0, w * k, base.height, x, 0, w, height);
+      }
+      ctx.globalAlpha = 1;
+    }
     for (const [id, m] of moves) {
       const t = Math.min(1, Math.max(0, (now - m.start) / m.length)), v = m.from + (m.to - m.from) * t * (2 - t);
       if (t >= 1) { moves.delete(id); if (m.to) level.set(id, 1); else level.delete(id); } else level.set(id, v);
@@ -80,7 +90,7 @@ function makeWall(box, { open, hint, laid }) {
       ctx.strokeStyle = `rgba(${STONE}, 0.9)`; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.arc(x + size / 2, y + size / 2, r, 0, 6.2832); ctx.stroke();
     }
-    if (moves.size) frame = requestAnimationFrame(paint);
+    if (moves.size || reading && !still.matches) frame = requestAnimationFrame(paint);
   }
   const redraw = () => { if (!frame) frame = requestAnimationFrame(paint); };
 
@@ -92,6 +102,7 @@ function makeWall(box, { open, hint, laid }) {
     const was = checked;
     checked = next.checked == null ? 1 : next.checked;
     quoted = new Set(next.quoted || []);
+    reading = next.reading ? reading || performance.now() : 0;
     const on = new Set([...(next.lit || []), ...quoted].filter((id) => place.has(id)));
     if (Math.round(was * total) !== Math.round(checked * total)) rest();
     const now = performance.now(), calm = still.matches;
@@ -152,7 +163,7 @@ function makeWall(box, { open, hint, laid }) {
   return {
     // A market's reviews: [{city, ids}]. Whatever was lit is forgotten.
     set(next) {
-      cities = next; lit = new Set(); quoted = new Set(); level.clear(); moves.clear(); place.clear(); over = null; checked = 1; asked = null; tip.hidden = true;
+      cities = next; lit = new Set(); quoted = new Set(); level.clear(); moves.clear(); place.clear(); over = null; checked = 1; asked = null; reading = 0; tip.hidden = true;
       width = 0;
     },
     show,

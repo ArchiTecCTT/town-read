@@ -164,6 +164,7 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
     except Exception as e:  # the answer stands without the English
         out["checks"]["translate_error"] = str(e)[:200]
     del out["auditing"]
+    out["total_seconds"] = round(time.time() - started)  # from the question to the checked answer, the checks that ran side by side counted once
     put(path, json.dumps(out, ensure_ascii=False, indent=1))
     return out
 
