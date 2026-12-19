@@ -120,6 +120,15 @@ def prompt(corpus: str, question: str, question_first: bool = False, list_suppor
     return INTRO + lead + corpus + rules + question
 
 
+def stages(live: dict, started: float):
+    """The function that moves a watcher's view to a stage. It notes, once per stage, how many seconds after the question it began."""
+    live["at"] = {}
+    def stage(name, **more):
+        live["at"].setdefault(name, round(time.time() - started, 1))
+        live.update(stage=name, **more)
+    return stage
+
+
 def ask(market: str, question: str, effort: str = "high", key: int | None = None, live: dict | None = None,
         question_first: bool = False, out_dir: pathlib.Path | None = None, name: str | None = None, audit: bool = True,
         list_support: bool = False) -> dict:
@@ -129,11 +138,13 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
     home = market_dir(market)
     index = json.loads((home / "index.json").read_text())
     live = {} if live is None else live
-    live.update(stage="reading", text="", draft=None, checked=0, of=0, passes=[])
+    live.update(text="", draft=None, checked=0, of=0, passes=[])
     started = time.time()
+    stage = stages(live, started)
+    stage("reading")
     answer, usage, seconds, first = savant(prompt((home / "corpus.txt").read_text(), question, question_first, list_support), schema(list_support), effort, key,
                                            cache_key=None if question_first else f"townread-{market}",
-                                           on_progress=lambda text: live.update(stage="writing", text=text))
+                                           on_progress=lambda text: stage("writing", text=text))
     checks = check_answer(answer, index)
     scope(answer, index)
     out = {"id": name or answer_id(question, effort), "question": question, "effort": effort, "asked_at": int(started), "seconds": seconds,
@@ -148,14 +159,14 @@ def ask(market: str, question: str, effort: str = "high", key: int | None = None
         return out
     live["draft"] = {"headline": out["headline"], "points": [{k: p[k] for k in ("title", "detail", "city", "business")} | {"evidence": [dict(e) for e in p["evidence"]]}
                                                           for p in out["points"]]}
-    live.update(stage="counting", of=sum(1 for v in index.values() if v.get("kind") != "site"))
+    stage("counting", of=sum(1 for v in index.values() if v.get("kind") != "site"))
     keys = savant_keys()
     other = keys[(keys.index(key) + 1) % len(keys)] if key in keys else key
     quotes = json.loads(json.dumps(out["points"]))  # the quotes are put into English beside the count, on a copy, and joined afterwards
     english = cf.ThreadPoolExecutor(1).submit(translate, {"points": quotes}, other)
     out["checks"] |= count_support(out, index, on_pass=lambda n, i: live["passes"].append([n, i]), on_checked=lambda k: live.update(checked=k))
     put(path, json.dumps(out, ensure_ascii=False, indent=1))  # the true counts are readable from here on
-    live["stage"] = "correcting"
+    stage("correcting")
     out["checks"] |= revise(question, out, index, key)
     put(path, json.dumps(out, ensure_ascii=False, indent=1))
     try:

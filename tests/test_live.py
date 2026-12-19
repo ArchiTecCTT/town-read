@@ -1,10 +1,10 @@
 """What the page is shown while a question is answered: a draft that only ever shows what the finished answer says, a wall that holds every
 review once in a fixed order, and passes that add up to the count that is stored."""
-import json
+import json, time
 
 from hypothesis import given, settings, strategies as st
 
-from townread.ask import draft
+from townread.ask import draft, stages
 
 text = st.text(alphabet=st.characters(codec="utf-8", exclude_categories=("Cs",)), max_size=16)
 evidence = st.fixed_dictionaries({"review_id": st.from_regex(r"C00[1-3]-R0[1-9]", fullmatch=True), "quote": text})
@@ -160,3 +160,19 @@ def test_a_first_take_shows_at_most_three_points_and_only_quotes_found_in_a_revi
         e = p["evidence"][0]
         assert e["quote"] in index[e["review_id"]]["text"] or e["quote"].strip() in index[e["review_id"]]["text"]
     assert len(take["points"]) <= sum(1 for real, _, _ in picks[:3] if real)
+
+
+@given(st.lists(st.sampled_from(["reading", "writing", "counting", "correcting"]), max_size=40))
+def test_each_stage_of_an_answer_is_timed_once_from_when_it_began(told):
+    # "writing" is told again with every piece of text that arrives: its time must stay the first one.
+    live = {}
+    stage = stages(live, time.time())
+    seen = []
+    for name in told:
+        before = dict(live["at"])
+        stage(name)
+        assert live["stage"] == name and all(live["at"][k] == v for k, v in before.items())
+        seen += [name] if name not in seen else []
+    assert list(live["at"]) == seen
+    times = list(live["at"].values())
+    assert all(a <= b for a, b in zip(times, times[1:])) and all(t >= 0 for t in times)

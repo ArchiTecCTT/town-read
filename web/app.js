@@ -1,5 +1,6 @@
-// Town Read's page. Pick a market, open a question already asked or ask a new one, and read the answer one finding at a time:
-// the wall shows every review of the market with the open finding's reviews lit, and any dot or quote opens the full review.
+// Town Read's page. Pick a market and ask a question, or open one already asked. Each question is a session: the steps the models
+// and tools took, then the answer one finding at a time. The wall shows every review of the market with the open finding's reviews
+// lit, and any dot or quote opens the full review.
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
 const num = (n) => Number(n).toLocaleString("en-US");
@@ -8,7 +9,7 @@ const took = (s) => (s < 90 ? `${s} s` : `${Math.round(s / 60)} min`);
 const money = (c) => (c < 0.995 ? `${Math.round(c * 100)}¢` : `$${c.toFixed(2)}`);
 const clip = (text, n) => (text.length > n ? `${text.slice(0, n).trimEnd()}…` : text);
 const bare = (quote) => quote.replace(/^["“]|["”]$/g, "");
-const were = (n) => (n === 1 ? "was" : "were");
+const secs = (s) => (s == null ? "" : s < 90 ? `${Math.round(s)} s` : clock(s));
 // An answer's whole cost and time: the read, the count and the correction.
 const summed = (a, end) => Object.entries(a.checks).reduce((n, [k, v]) => n + (k.endsWith(end) ? v || 0 : 0), 0);  // the read plus every check after it
 const cost = (a) => a.cost_usd + summed(a, "_cost_usd");
@@ -19,12 +20,13 @@ let canAdd = false;
 let market = null;       // the market on screen
 let state = null;        // its questions: answered and still being answered
 let view = "questions";  // what the left column lists: questions or businesses
-let chosen = null;       // id of the question on screen
+let chosen = null;       // id of the question on screen; none is a new question, not asked yet
 let business = null;     // id of the business on screen
 let follow = null;       // id of a question just asked: open its answer when it lands
 let sheet = null;        // what the main pane shows: a title, a few lines, and rows that each light part of the wall
 let picked = 0;          // which row of the sheet is open
 let live = null;         // the question being watched while it is answered: what has arrived so far
+const runOpen = {};      // sheet key -> whether a finished run's steps are open
 const facts = {};        // market -> {names: business id -> name, reviews_by_city}
 const reviews = {};      // market -> review id -> review
 const listed = {};       // market -> {findings, list of businesses, answers: how many answers it was worked out from}
@@ -75,11 +77,11 @@ function drawMarkets() {
   $("add").hidden = !canAdd;
   $("facts").textContent = market.building ? "" : `${market.kind} · ${num(market.businesses)} businesses · ${num(market.reviews)} reviews · ${num(market.tokens)} tokens in one prompt`;
   $("question").placeholder = several() ? "Ask anything across these cities" : "Ask anything about this market";
-  $("question").disabled = !!market.building;
+  $("composer").hidden = !!market.building;  // nothing to ask until its reviews are in
 }
 
-function sideRow(current, title, meta, wrong, go) {
-  const li = el("li"), b = el("button");
+function sideRow(current, title, meta, wrong, go, cls) {
+  const li = el("li"), b = el("button", cls);
   b.type = "button";
   b.setAttribute("aria-current", String(current));
   b.append(el("span", "q", title));
@@ -100,7 +102,8 @@ function drawSide() {
     return list.replaceChildren(...all.filter((b) => !want || b.name.toLowerCase().includes(want)).map((b) => sideRow(b.cid === business, b.name,
       [several() && b.city, b.rating && `${b.rating}★`].filter(Boolean).join(" · "), false, () => { business = b.cid; drawSide(); drawMain(); })));
   }
-  const rows = state.asking.map((a) => sideRow(a.id === chosen, a.question, a.error ? "Could not finish" : "Being answered", !!a.error, () => choose(a.id)));
+  const rows = [sideRow(!chosen, "New question", null, false, () => choose(null), "new")];
+  rows.push(...state.asking.map((a) => sideRow(a.id === chosen, a.question, a.error ? "Could not finish" : "Being answered", !!a.error, () => choose(a.id))));
   const under = new Set(state.asking.map((a) => a.id));  // an answer is stored before its count is done: list it once
   rows.push(...state.answers.filter((a) => !under.has(a.id)).map((a) => sideRow(a.id === chosen, a.question, null, false, () => choose(a.id))));
   list.replaceChildren(...rows);
@@ -151,6 +154,94 @@ function rowItem(li, row, n, entering) {
   return li;
 }
 
+// ---- the run: what each model and tool did, in order, the way a coding agent shows its tool calls ----
+
+const step = (tool, name, state, note, time, detail) => ({ tool, name, state, note, time, detail });
+function stepItem(li, s) {
+  if (!li) { li = el("li"); const r = el("div", "r"); r.append(el("span", "w"), el("span", "n"), el("span", "o"), el("span", "t")); li.append(r, el("p", "d")); }
+  const [r, d] = li.children, [w, n, o, t] = r.children;
+  li.dataset.state = s.state;
+  put(w, s.tool); put(n, s.name); put(o, s.note || ""); put(t, s.time || "");
+  const words = (s.detail || []).filter(Boolean);
+  d.hidden = !words.length;
+  if (d.dataset.words !== words.join("\n")) { d.dataset.words = words.join("\n"); d.replaceChildren(...words.map((x) => el("span", null, x))); }
+  return li;
+}
+function drawRun() {
+  const run = sheet.steps;
+  $("run").hidden = !run;
+  if (!run) return;
+  const open = run.tally ? !!runOpen[sheet.key] : true;  // a run still going shows its steps; a finished one folds them into one line
+  $("tally").hidden = !run.tally;
+  if (run.tally) { put($("tally").firstChild, run.tally); put($("tally").lastChild, open ? "Hide steps" : "Show steps"); $("tally").setAttribute("aria-expanded", String(open)); }
+  $("run").classList.toggle("open", open && !!run.tally);
+  $("steps").hidden = !open;
+  fill($("steps"), open ? run.rows : [], stepItem);
+}
+$("tally").onclick = () => { runOpen[sheet.key] = !runOpen[sheet.key]; drawRun(); if (runOpen[sheet.key]) again($("steps"), "turn"); };
+
+// What asking will do, shown before anything is asked.
+function planSteps() {
+  return { rows: [
+    step("Savant", `Read all ${num(market.reviews)} reviews in one prompt`, "waiting", `${num(market.tokens)} tokens`),
+    step("Savant", "Write the answer as findings, each with quotes and a test", "waiting"),
+    step("Code", "Check every quote, word for word, in the review it cites", "waiting"),
+    step("Snap", "Read every review against each finding's test, twice", "waiting"),
+    step("Savant", "Rewrite the answer to agree with the counts", "waiting"),
+  ] };
+}
+
+// A stored answer's steps, from what was kept with it.
+function storedSteps(a) {
+  const c = a.checks, u = a.usage || {}, cached = (u.prompt_tokens_details || {}).cached_tokens || 0, think = (u.completion_tokens_details || {}).reasoning_tokens;
+  const quotes = a.points.reduce((n, p) => n + p.evidence.length, 0), removed = a.removed_points || [], first = a.first_token_seconds;
+  const rows = [
+    step("Savant", "Read every review in one prompt", "done", `${num(u.prompt_tokens)} tokens`, secs(first ?? a.seconds),
+      [[cached ? `${num(cached)} tokens came from the cache` : "Nothing came from the cache", think && `${num(think)} tokens of thinking before the first word`, money(a.cost_usd)].filter(Boolean).join(" · ")]),
+    step("Savant", "Write the answer", "done", `${num(a.points.length + removed.length)} findings`, first != null ? secs(a.seconds - first) : ""),
+    step("Code", "Check every quote against the review it cites", "done", `${num(c.exact_quotes)} word for word`, "",
+      [[c.moved && `${num(c.moved)} found in another review and pointed there`, c.dropped && `${num(c.dropped)} found nowhere and removed`].filter(Boolean).join(" · ")]),
+    c.snap_tokens && step("Snap", "Count every review against each finding, twice", "done", `${num(c.support_counted)} counted`, secs((c.snap_seconds || 0) + (c.second_look_seconds || 0)),
+      [`${num(market.reviews)} reviews read against each finding's test; each one that passed was read again on its own · ${money((c.snap_cost_usd || 0) + (c.second_look_cost_usd || 0))}`,
+        ...a.points.map((p) => p.test && `${named(p.title)}: ${clip(named(p.test), 180)}`)]),
+    c.revised && step("Savant", "Rewrite the answer to agree with the counts", "done", removed.length ? `${removed.length} removed` : "", secs(c.revise_seconds),
+      [removed.length && `Fewer than three reviews behind: ${removed.map((p) => `“${p.title}” (${p.reviews})`).join(", ")}`]),
+    c.translated && step("Savant", "Put the quotes that are not in English into English", "done", `${num(c.translated)} ${c.translated === 1 ? "quote" : "quotes"}`, secs(c.translate_seconds)),
+  ].filter(Boolean);
+  return { rows, tally: `${num(u.prompt_tokens)} tokens read · ${num(quotes)} quotes checked · ${c.snap_tokens ? `${num(market.reviews)} reviews counted twice · ` : ""}${took(time(a))} · ${money(cost(a))}` };
+}
+
+// The steps of a question still being answered. The server says how many seconds after the question each stage began.
+function liveSteps(q, d, passes, mine) {
+  const order = ["reading", "writing", "counting", "correcting"], stage = d ? d.stage : "reading", now = (d ? d.now : state.now) - q.started;
+  const reached = (s) => order.indexOf(stage) >= order.indexOf(s), at = (d && d.at) || {};
+  const lasted = (from, to) => (at[to] != null ? secs(at[to] - (at[from] || 0)) : clock(Math.max(0, now - (at[from] || 0))));
+  const full = d ? d.draft.points.filter((p) => p.title) : [], first = mine.first;
+  const quotes = full.flatMap((p) => p.evidence || []), passed = passes.reduce((n, l) => n + (l ? l.length : 0), 0);
+  const going = (s, next) => (!reached(s) ? "waiting" : reached(next) ? "done" : "running");
+  return { rows: [
+    step("Savant", `Read all ${num(market.reviews)} reviews in one prompt`, going("reading", "writing"), `${num(market.tokens)} tokens`, lasted("reading", "writing"),
+      [!reached("writing") && "Savant thinks before it writes and sends nothing until its first word."]),
+    (first || !reached("counting")) && step("Savant", "First take, from a second, short request", first ? "done" : "running", first ? `${first.points.length} points, each with a checked quote` : "", first ? secs(first.seconds) : clock(now)),
+    step("Savant", "Write the answer", going("writing", "counting"), full.length ? `${full.length} ${full.length === 1 ? "finding" : "findings"}` : "", reached("writing") ? lasted("writing", "counting") : ""),
+    step("Code", "Check every quote against the review it cites", reached("counting") ? "done" : "waiting", reached("counting") ? `${quotes.filter((e) => e.exact).length} of ${quotes.length} word for word` : ""),
+    step("Snap", "Count every review against each finding, twice", going("counting", "correcting"),
+      stage === "counting" ? `${num(d.checked)} of ${num(d.of)} reviews` : reached("correcting") ? `${num(passed)} counted` : "", reached("counting") ? lasted("counting", "correcting") : "",
+      [stage === "counting" && `${num(passed)} passed both looks so far`]),
+    step("Savant", "Rewrite the answer to agree with the counts", reached("correcting") ? "running" : "waiting", "", reached("correcting") ? clock(Math.max(0, now - (at.correcting || 0))) : ""),
+  ].filter(Boolean) };
+}
+
+// A market being built: the steps the server logged, then the ones still to come.
+const BUILD = [["Savant", "Plan the search"], ["Nimble", "Find the businesses on Google Maps"], ["Nimble", "Collect their reviews"],
+  ["Code", "Build the prompt"], ["Savant", "Ask the first questions"]];
+function buildSteps(m) {
+  const log = m.log || [];
+  const rows = log.map((s, n) => step(s.tool, s.name, m.error && n === log.length - 1 ? "failed" : s.ended ? "done" : "running", "",
+    s.ended ? secs(s.ended - s.started) : m.error ? "" : clock(m.now - s.started), [s.detail]));
+  return { rows: m.error ? rows : rows.concat(BUILD.slice(log.length).map(([tool, name]) => step(tool, name, "waiting"))) };
+}
+
 function drawCities() {
   if (!sheet || !sheet.wall) return;
   const row = sheet.rows[picked], blocks = wall.blocks();
@@ -192,8 +283,7 @@ function draw(next) {
   sheet = next;
   if (fresh) $("findings").replaceChildren();
   put($("title"), next.title);
-  $("checks").hidden = !next.checks;
-  line($("sub"), next.sub); line($("headline"), next.headline);
+  line($("sub"), next.sub); drawRun(); line($("headline"), next.headline);
   fill($("lead"), next.lead || [], quoteItem); $("lead").hidden = !(next.lead || []).length;
   $("wall").hidden = !next.wall;
   $("read").hidden = !next.rows.length;
@@ -210,8 +300,8 @@ function drawMain() {
 }
 
 function drawBuilding() {
-  draw({ key: `build:${market.slug}`, title: market.city, rows: [],
-    empty: market.error ? `This market could not be built: ${market.error}` : `${market.building} · ${clock(market.now - market.started)}`,
+  draw({ key: `build:${market.slug}`, title: market.city, rows: [], steps: buildSteps(market),
+    empty: market.error ? `This market could not be built: ${market.error}` : null,
     act: market.error && ["Remove it", async () => { await post("/api/market", { dismiss: market.slug }); market = null; loadMarkets(); }] });
 }
 
@@ -230,31 +320,27 @@ function counted(p) {
 const quotesOf = (evidence, have, own) => evidence.filter((e) => e.quote).map((e) => ({ e, r: have[e.review_id], text: bare(e.quote), own }));
 
 function answerSheet(a, have) {
-  return { key: `${market.slug}:${a.id}`, stored: JSON.stringify(a.checks), title: a.question, headline: named(a.headline), wall: true, checks: a,
+  return { key: `${market.slug}:${a.id}`, stored: JSON.stringify(a.checks), title: a.question, headline: named(a.headline), wall: true, steps: storedSteps(a),
     empty: "Savant found nothing in these reviews that answers this.",
     rows: a.points.map((p) => ({ id: p.test || p.title, title: named(p.title), detail: named(p.detail), lit: p.lit || [], quotes: quotesOf(p.evidence, have), ...counted(p) })) };
 }
 
 // A question still being answered. First Savant's short first take, then the full answer as it is written, then the reviews
 // that pass each finding's test as Snap gets to them.
-function liveSheet(q, d, passes, have) {
-  const stage = d ? d.stage : "reading", t = clock((d ? d.now : state.now) - q.started);
+function liveSheet(q, d, mine, have) {
+  const stage = d ? d.stage : "reading", passes = mine.passes;
   const full = d ? d.draft.points.filter((p) => p.title) : [], first = !full.length && d && d.first;
-  const sub = first ? `Savant's first take, while it reads all ${num(market.reviews)} reviews for the full answer · ${t}`
-    : { reading: `Savant is reading all ${num(market.reviews)} reviews · ${t}`, writing: `Savant is writing its answer · ${t}`,
-      counting: d && `Snap is checking every review against each finding · ${num(d.checked)} of ${num(d.of)}`,
-      correcting: `Savant is rewriting its answer to agree with the counts · ${t}` }[stage];
   const counting = stage === "counting" || stage === "correcting";
   const headline = first ? first.headline : d && d.draft.headline;
-  return { key: `${market.slug}:${q.id}`, title: q.question, sub, headline: headline ? named(headline) : null, wall: true, reading: stage === "reading",
+  return { key: `${market.slug}:${q.id}`, title: q.question, steps: liveSteps(q, d, passes, mine), headline: headline ? named(headline) : null, wall: true, reading: stage === "reading",
     checked: stage === "counting" ? d.checked / Math.max(1, d.of) : 1,
-    rows: (first ? first.points : full).map((p, n) => ({ id: p.test || p.title, title: named(p.title), detail: named(p.detail || ""),
+    rows: (first ? first.points : full).map((p, n) => ({ id: p.test || p.title, title: named(p.title), detail: named(p.detail || ""), group: first && !n ? "First take, while the full answer is read" : null,
       count: counting ? `${num((passes[n] || []).length)} reviews` : "", lit: first ? [] : passes[n] || [], quotes: quotesOf(p.evidence || [], have) })) };
 }
 
 async function watch(q) {
   const slug = market.slug, key = `${slug}:${q.id}`;
-  if (!live || live.key !== key) live = { key, since: 0, passes: [], data: null, busy: false };
+  if (!live || live.key !== key) live = { key, since: 0, passes: [], data: null, busy: false, first: null };
   const mine = live;
   if (q.error) return draw({ key, title: q.question, rows: [], wall: true, empty: `Savant could not finish this one: ${q.error}` });
   if (mine.busy) return;
@@ -262,20 +348,21 @@ async function watch(q) {
   try {
     const d = await get(api("live", `&id=${encodeURIComponent(q.id)}&since=${mine.since}`));
     mine.since = d.next; mine.data = d;
+    if (d.first) mine.first = d.first;
     for (const [n, id] of d.passes) (mine.passes[n] ||= []).push(id);
   } catch { /* the answer has just been stored, or the server cannot say how far it is: the last thing shown stands */ }
   const shown = mine.data ? [...mine.data.draft.points, ...((mine.data.first || {}).points || [])] : [];
   const have = await known(shown.flatMap((p) => (p.evidence || []).map((e) => e.review_id))).catch(() => ({}));
   mine.busy = false;
   if (mine !== live || chosen !== q.id || view !== "questions" || slug !== market.slug) return;
-  draw(liveSheet(q, mine.data, mine.passes, have));
+  draw(liveSheet(q, mine.data, mine, have));
 }
 
 async function drawAnswer() {
   const slug = market.slug, id = chosen;
   const waiting = state.asking.find((a) => a.id === id);
   if (waiting) return watch(waiting);
-  if (!id) return draw({ key: `none:${slug}`, title: market.city, rows: [], wall: true, empty: "No questions have been asked of this market yet." });
+  if (!id) return draw({ key: `new:${slug}`, title: "New question", rows: [], wall: true, steps: planSteps() });
   const row = state.answers.find((a) => a.id === id);
   if (sheet && sheet.key === `${slug}:${id}` && sheet.stored === JSON.stringify(row.checks)) return;
   const a = await get(api("answer", `&id=${encodeURIComponent(id)}`));
@@ -344,29 +431,14 @@ async function openReview(e, r) {
   } catch { /* the original stands on its own */ }
 }
 
-$("checks").onclick = () => {
-  const a = sheet.checks, c = a.checks, removed = a.removed_points || [];
-  const rows = [
-    ["The read", `Savant read ${num(a.usage.prompt_tokens)} tokens in one request and answered in ${took(a.seconds)}.`],
-    ["The quotes", [`${num(c.exact_quotes)} ${were(c.exact_quotes)} found word for word in the review Savant cited.`, c.moved && `${num(c.moved)} ${were(c.moved)} found in another review and now ${c.moved === 1 ? "points" : "point"} to it.`,
-      c.dropped && `${num(c.dropped)} could not be found anywhere and ${were(c.dropped)} removed.`].filter(Boolean).join(" ")],
-    c.snap_tokens && ["The count", `Snap read every review against each finding, and read the ones that passed a second time on their own. ${num(c.support_counted)} reviews are counted.`],
-    c.revised && ["The correction", [`Savant got its draft back with the counts and rewrote it to agree with them.`,
-      removed.length && `Removed for having fewer than three reviews behind ${removed.length === 1 ? "it" : "them"}: ${removed.map((p) => `“${p.title}” (${p.reviews})`).join(", ")}.`].filter(Boolean).join(" ")],
-    c.translated && ["The translation", `${num(c.translated)} ${c.translated === 1 ? "quote was" : "quotes were"} put into English by Savant. The original is what was checked.`],
-    ["Time and cost", `${took(time(a))} in all, ${money(cost(a))} at list prices.`],
-  ].filter(Boolean);
-  $("checked-list").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", null, k), el("dd", null, v)]));
-  $("checked").showModal();
-};
-for (const id of ["review", "checked", "new"]) {
+for (const id of ["review", "new"]) {
   $(`${id}-close`).onclick = () => $(id).close();
   $(id).addEventListener("click", (ev) => { if (ev.target === $(id)) $(id).close(); });
 }
 
 // ---- moving around ----
 
-function choose(id) { chosen = id; follow = null; drawSide(); drawMain(); }
+function choose(id) { chosen = id; follow = null; drawSide(); drawMain(); if (!id) $("question").focus(); }
 
 async function loadBusinesses() {
   const slug = market.slug, answers = state.answers.length;
@@ -399,6 +471,7 @@ async function pickMarket(slug) {
   sheet = null;
   wall.set(walls[mine].cities);
   await refresh();
+  if (!chosen && view === "questions" && document.activeElement === document.body) $("question").focus();
 }
 $("market").onchange = () => pickMarket($("market").value);
 // a link to another market opened in this tab, or the address edited by hand
@@ -418,7 +491,7 @@ async function refresh() {
   state = next;
   if (follow && state.answers.some((a) => a.id === follow)) { chosen = follow; follow = null; }
   const have = (id) => state.answers.some((a) => a.id === id) || state.asking.some((a) => a.id === id);
-  if (!chosen || !have(chosen)) chosen = (state.answers[0] || state.asking[0] || {}).id || null;
+  if (chosen && !have(chosen)) chosen = null;  // gone: back to a new question
   if (view === "businesses") await loadBusinesses(); else drawSide();
   drawMain();
 }

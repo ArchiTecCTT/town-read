@@ -44,30 +44,39 @@ def slug_for(p: dict) -> str:
     return slug
 
 
-def create(request: str, step=lambda text: None, key=None, slug=None) -> tuple[str, dict]:
-    """Returns (market slug, the plan). `step` is told, in words, what is happening."""
-    step("Planning the search")
+def create(request: str, step=lambda name, **about: None, key=None, slug=None) -> tuple[str, dict]:
+    """Returns (market slug, the plan). `step` is told what is happening: the step's name, the tool doing it, and what it has to show so far.
+    The same name again brings its detail up to date."""
+    step("Plan the search", tool="Savant", detail=f"One request: “{request}”")
     p = plan(request, key)
     if not p["understood"] or not p["areas"] or not p["phrases"]:
         raise ValueError("Name a kind of business and a city, like: dentists in Austin.")
     country = p["country"].upper()[:2]
     p["kind"] = p["kind"][:1].upper() + p["kind"][1:].lower()
-    step(f"Finding {p['kind'].lower()} in {p['city']}")
-    found = find(p["phrases"][:3], p["areas"][:14], country, [m.lower() for m in p["match"]])
+    areas, phrases, match = p["areas"][:14], p["phrases"][:3], [m.lower() for m in p["match"]]
+    step("Plan the search", tool="Savant", detail=f"{p['kind']} in {p['city']}, {country}. Districts: {', '.join(areas)}. Search phrases: {', '.join(phrases)}. "
+                                                  f"A business is kept when its Google category contains: {', '.join(match)}.")
+    finding, searches = f"Find {p['kind'].lower()} in {p['city']}", len(areas) * len(phrases)
+    step(finding, tool="Nimble", detail=f"{searches} Google Maps searches: every phrase in every district")
+    found = find(phrases, areas, country, match)
     if len(found) < 15:  # the category fragments were off: trust the searches themselves
-        found = find(p["phrases"][:3], p["areas"][:14], country, [])
+        found = find(phrases, areas, country, [])
     count = lambda x: int(re.sub(r"\D", "", str(x.get("number_of_reviews") or "")) or 0)
     by_size = sorted(found, key=lambda x: -count(x))
     keep = [x for x in by_size if count(x) >= MIN_REVIEWS][:TOP] or by_size[:TOP]
     if not keep:
         raise ValueError(f"Found no {p['kind'].lower()} in {p['city']} on Google Maps.")
-    got = reviews(keep, lambda done, total: step(f"Collecting reviews of {len(keep)} businesses, {round(100 * done / total)}%"))
+    step(finding, tool="Nimble", detail=f"{searches} Google Maps searches found {len(found)} businesses. Kept the {len(keep)} with the most reviews.")
+    collecting = f"Collect the reviews of {len(keep)} businesses"
+    got = reviews(keep, lambda done, total: step(collecting, tool="Nimble", detail=f"{done} of {total} requests: each business's newest, lowest rated and most relevant reviews"))
     slug = slug or slug_for(p)
     raw = market_dir(slug) / "raw"
     raw.mkdir(parents=True, exist_ok=True)
     (raw / "places.json").write_text(json.dumps(keep, indent=1))
     (raw / "reviews.json").write_text(json.dumps(got))
     (raw / "plan.json").write_text(json.dumps({"request": request, **p}, ensure_ascii=False, indent=1))
-    step("Building the prompt")
+    step("Build the prompt", tool="Code", detail="Every business and every review in one text, each with an id")
     write_market(slug, p["kind"], p["city"])
+    meta = json.loads((market_dir(slug) / "meta.json").read_text())
+    step("Build the prompt", tool="Code", detail=f"{meta['reviews']:,} reviews of {meta['businesses']:,} businesses in one text, about {meta['tokens_estimate']:,} tokens")
     return slug, p

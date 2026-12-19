@@ -33,11 +33,12 @@
   <section class="pane">
     <div class="scroll" id="scroll">
       <article class="answer" id="answer">
-        <header class="top">
-          <h1 id="title"></h1>
-          <button type="button" class="plain" id="checks" hidden>How it was checked</button>
-        </header>
+        <h1 id="title"></h1>
         <p class="sub" id="sub" hidden></p>
+        <section class="run" id="run" aria-label="Steps" hidden>
+          <button type="button" class="tally" id="tally" aria-expanded="false" hidden><span></span><span class="a"></span></button>
+          <ol class="steps" id="steps"></ol>
+        </section>
         <p class="headline" id="headline" hidden></p>
         <ul class="quotes lead" id="lead" hidden></ul>
         <div class="wall" id="wall" hidden>
@@ -74,15 +75,6 @@
   </header>
   <p id="review-text"></p>
   <p id="review-english" hidden></p>
-</dialog>
-<dialog id="checked" aria-labelledby="checked-title" autofocus>
-  <header>
-    <div><h3 id="checked-title">How it was checked</h3></div>
-    <button type="button" id="checked-close" aria-label="Close">
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-    </button>
-  </header>
-  <dl id="checked-list"></dl>
 </dialog>
 <dialog id="new" aria-labelledby="new-title" autofocus>
   <header>

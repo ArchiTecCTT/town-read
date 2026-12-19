@@ -20,7 +20,7 @@ LOCK = threading.Lock()
 EFFORT = "low"
 _index: dict[str, tuple] = {}
 _standing: dict[str, tuple] = {}
-BUILDING: dict[str, dict] = {}  # markets being scraped and built: slug -> {request, step, started, error}
+BUILDING: dict[str, dict] = {}  # markets being scraped and built: slug -> {request, step, started, error, log: what each step did}
 NEW_MARKETS = False  # building a market spends scraping credit, so it is off unless the server is started with --new-markets
 ANONYMOUS = False    # for a public copy: businesses are shown as "Business 014", never by name
 _names: dict[str, tuple] = {}
@@ -30,6 +30,8 @@ TRANSLATOR = cf.ThreadPoolExecutor(8)
 WARM = False  # with --warm, a market the page is looking at has its prompt read ahead, so its next question starts from the cache
 FRESH = 25 * 60  # seconds a key keeps a prompt cached after reading it, with room to spare (it was still there after 30 minutes idle)
 _read_at: dict[str, float] = {}  # market -> when its keys last read its prompt
+MAX_ASKING, MAX_BUILDING, MAX_BODY = 4, 1, 4096  # questions and markets under way at once (each spends credit), and the bytes of a request
+HOSTS = {"127.0.0.1", "localhost", "[::1]"}  # the names this server answers to; --host adds one, for a copy behind a proxy
 
 
 def warm(market):
@@ -120,6 +122,17 @@ def hide_names(value, clean):
     return value
 
 
+def unlisted(body):
+    """The same payload without what singles out a listing: a business's district, and its rating and number of reviews, which
+    together with its city match one place on Google Maps. A review's own stars stay."""
+    for b in ([body] + (body.get("list") or []) if isinstance(body, dict) else []):
+        if isinstance(b, dict) and "area" in b:
+            b["area"] = None
+        if isinstance(b, dict) and "reviews_total" in b:
+            b["rating"] = b["reviews_total"] = None
+    return body
+
+
 def index_of(market):
     """A market's reviews, read once and again only when the file changes."""
     p = market_dir(market) / "index.json"
@@ -182,27 +195,49 @@ def markets():
             out.append({"slug": d.name, **meta, "tokens": max(read) if read else meta.get("tokens_estimate"), "answers": len(read)})
     out.sort(key=lambda m: (m["kind"], -m["businesses"]))
     with LOCK:
-        out += [{"slug": slug, "kind": "Being built", "city": b["request"], "building": b["step"], "error": b["error"], "started": b["started"]}
-                for slug, b in BUILDING.items()]
+        out += [{"slug": slug, "kind": "Being built", "city": b["request"], "building": b["step"], "error": b["error"], "started": b["started"],
+                 "log": [dict(s) for s in b["log"]]} for slug, b in BUILDING.items()]
     return {"markets": out, "can_add": NEW_MARKETS and not ANONYMOUS, "now": time.time()}
 
 
+def logger(job):
+    """The function a build reports its steps to. It keeps the job's log: a new step ends the one before it, and the same step again
+    brings its detail up to date."""
+    def note(name, tool="Code", detail=""):
+        now, log = time.time(), job["log"]
+        if log and log[-1]["name"] == name:
+            log[-1]["detail"] = detail
+        else:
+            if log:
+                log[-1]["ended"] = now
+            log.append({"name": name, "tool": tool, "detail": detail, "started": now, "ended": None})
+        job["step"] = name
+    return note
+
+
 def build(request):
-    """Start building a market from one line of text. Returns its slug straight away; the work goes on in the background."""
+    """Start building a market from one line of text. Returns its slug straight away; the work goes on in the background.
+    None when a market is being built already: each build spends scraping credit."""
     from .newmarket import create
     base = re.sub(r"[^a-z0-9]+", "-", request.lower()).strip("-")[:34].strip("-") or "market"
     with LOCK:
+        if sum(1 for b in BUILDING.values() if not b["error"]) >= MAX_BUILDING:
+            return None
         slug, n = base, 1
         while slug in BUILDING or market_dir(slug).exists():
             n += 1
             slug = f"{base}-{n}"
-        job = BUILDING[slug] = {"request": request, "step": "Planning the search", "started": time.time(), "error": None}
+        job = BUILDING[slug] = {"request": request, "step": "Plan the search", "started": time.time(), "error": None, "log": []}
+
+    note = logger(job)
 
     def work():
         try:
-            _, plan = create(request, lambda text: job.__setitem__("step", text), key=key_for(slug), slug=slug)
-            for q in plan["questions"][:2]:
-                start(slug, " ".join(q.split())[:400])
+            _, plan = create(request, note, key=key_for(slug), slug=slug)
+            first = [" ".join(q.split())[:400] for q in plan["questions"][:2]]
+            note("Ask the first questions", "Savant", " · ".join(first))
+            for q in first:
+                start(slug, q)
             with LOCK:
                 BUILDING.pop(slug, None)
         except Exception as e:  # shown on the page in place of the market
@@ -234,7 +269,7 @@ def live(market, aid, since=0):
     since = max(0, min(since, len(passes)))
     first = lv.get("first") if stage in ("reading", "writing") else None  # Savant's first take stands in until the full answer is checked
     return {"stage": stage, "started": job["started"], "now": time.time(), "draft": shown or {"headline": "", "points": []},
-            "checked": lv.get("checked", 0), "of": lv.get("of", 0), "passes": passes[since:], "next": len(passes)} | (
+            "checked": lv.get("checked", 0), "of": lv.get("of", 0), "passes": passes[since:], "next": len(passes), "at": dict(lv.get("at") or {})} | (
         {"error": job["error"]} if job["error"] else {}) | ({"first": first} if first else {})
 
 
@@ -272,11 +307,14 @@ def english_of(market, rid):
                 _translating.pop((market, rid))
 
 
-def start(market, question):
+def start(market, question, limit=False):
+    """Start answering a question and return its id. With `limit`, None when enough questions are being answered already."""
     aid = answer_id(question, EFFORT)
     with LOCK:
         if (market, aid) in ASKING and not ASKING[market, aid].get("error"):
             return aid
+        if limit and sum(1 for a in ASKING.values() if not a["error"]) >= MAX_ASKING:
+            return None
         job = ASKING[market, aid] = {"question": question, "started": time.time(), "error": None, "live": {"stage": "reading"}}
         _read_at[market] = time.time()
 
@@ -300,10 +338,13 @@ def start(market, question):
 
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 60  # a client that stops sending is dropped, not waited for for ever
+
     def send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(code); self.send_header("Content-Type", ctype + ("; charset=utf-8" if "text" in ctype or "json" in ctype or "javascript" in ctype else ""))
-        self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
+        self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers(); self.wfile.write(data)
 
     def market_send(self, market, body):
         """Send something about one market, with business names hidden when the server runs for the public."""
@@ -315,12 +356,24 @@ class Handler(BaseHTTPRequestHandler):
             for e in shown or []:  # the quote moved inside its review when names changed length: find it again
                 if e.get("span") and e["review_id"] in index_of(market):
                     e["span"] = quote_span(e["quote"], clean(index_of(market)[e["review_id"]]["text"]))
-            if isinstance(body, dict) and "area" in body:
-                body["area"] = None
+            body = unlisted(body)
         return self.send(200, body)
+
+    def own_page(self, api):
+        """True when a request comes from this server's own page. The Host must be a name we answer to, or another site's script
+        could read everything by pointing its own domain at 127.0.0.1 (DNS rebinding). And a browser must not be sending an API
+        call for another site: such calls spend the keys' credit."""
+        if re.sub(r":\d+$", "", (self.headers.get("Host") or "").lower()) not in HOSTS:
+            return False
+        if not api:
+            return True
+        origin = self.headers.get("Origin")  # "null" (a sandboxed frame, a file) has no hostname and is refused
+        return (origin is None or urlparse(origin).hostname in {h.strip("[]") for h in HOSTS}) and self.headers.get("Sec-Fetch-Site") in (None, "same-origin", "none")
 
     def do_GET(self):
         u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if not self.own_page(u.path.startswith("/api/")):
+            return self.send(403, {"error": "not from this page"})
         try:
             if u.path == "/api/markets":
                 return self.send(200, markets())
@@ -384,19 +437,28 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path not in ("/api/ask", "/api/market"):
             return self.send(404, {"error": "not found"})
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if not self.own_page(True) or (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            return self.send(403, {"error": "not from this page"})
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(size) or b"{}") if 0 <= size <= MAX_BODY else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return self.send(400, {"error": "not a request"})
         if path == "/api/market":
             request = " ".join(str(body.get("request", "")).split())[:120]
             if not NEW_MARKETS:
                 return self.send(403, {"error": "New markets are switched off here."})
             if body.get("dismiss"):  # clear a market that failed to build
                 with LOCK:
-                    if (BUILDING.get(body["dismiss"]) or {}).get("error"):
-                        BUILDING.pop(body["dismiss"])
+                    if (BUILDING.get(str(body["dismiss"])) or {}).get("error"):
+                        BUILDING.pop(str(body["dismiss"]))
                 return self.send(200, {})
             if len(request) < 6:
                 return self.send(400, {"error": "Name a kind of business and a city, like: dentists in Austin."})
-            return self.send(200, {"slug": build(request)})
+            slug = build(request)
+            return self.send(200, {"slug": slug}) if slug else self.send(429, {"error": "A market is being built already. Try again when it is done."})
         question = " ".join(str(body.get("question", "")).split())[:400]
         if len(question) < 8:
             return self.send(400, {"error": "Ask a full question."})
@@ -404,7 +466,8 @@ class Handler(BaseHTTPRequestHandler):
             index_of(str(body.get("market", "")))
         except (ValueError, FileNotFoundError):
             return self.send(404, {"error": "no such market"})
-        self.send(200, {"id": start(body["market"], question)})
+        aid = start(str(body["market"]), question, limit=True)
+        self.send(200, {"id": aid}) if aid else self.send(429, {"error": "Several questions are being answered already. Try again when one is done."})
 
     def log_message(self, *a):
         pass
@@ -415,8 +478,10 @@ if __name__ == "__main__":
     ap.add_argument("--new-markets", action="store_true", help="let the page build new markets, which spends scraping credit")
     ap.add_argument("--anonymous", action="store_true", help="show businesses as numbers, never by name, for a public copy")
     ap.add_argument("--warm", action="store_true", help="read a market's prompt ahead while the page looks at it, so questions start from the cache")
+    ap.add_argument("--host", action="append", default=[], help="another name this server is reached by, such as the public name of a copy behind a proxy")
     ap.add_argument("--savant-keys", help="the numbered keys Savant may use, like 3,4,5 (default: every key set); Snap uses every key")
     a = ap.parse_args(); EFFORT = a.effort; NEW_MARKETS = a.new_markets; ANONYMOUS = a.anonymous; WARM = a.warm
+    HOSTS.update(h.lower() for h in a.host)
     SAVANT_KEYS[:] = [int(k) for k in (a.savant_keys or "").split(",") if k.strip()]
     print(f"Town Read on http://127.0.0.1:{a.port}")
     ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

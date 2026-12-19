@@ -6,7 +6,7 @@ Snap reads every review of the market against one claim, the one measured in BEN
 the complaints found). Each business then gets its count, its latest such review and two examples, next to its phone
 number and website. The files hold review text and stay out of git with the rest of data/.
 """
-import csv, json, sys
+import csv, json, re, sys
 
 from . import DATA, market_dir
 from .audit import SNAP_PRICE, THRESHOLD, sweep
@@ -54,6 +54,13 @@ def prospects(market: str) -> list[dict]:
     return sorted(rows, key=lambda r: (-r["say_unreachable"], -(r["google_reviews"] or 0)))
 
 
+def plain(v):
+    """A cell that a spreadsheet opens as text. A name or a review that starts like a formula ("=HYPERLINK(...)") gets a leading
+    apostrophe; a phone number such as +63 917 555 0100 stays as it is."""
+    formula = isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") and not re.fullmatch(r"[+-][\d ().-]+", v)
+    return "'" + v if formula else v
+
+
 if __name__ == "__main__":
     out = DATA / "outreach"
     out.mkdir(parents=True, exist_ok=True)
@@ -61,6 +68,6 @@ if __name__ == "__main__":
         rows = prospects(market)
         with open(out / f"{market}.csv", "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=list(rows[0]))
-            w.writeheader(); w.writerows(rows)
+            w.writeheader(); w.writerows({k: plain(v) for k, v in r.items()} for r in rows)
         some = [r for r in rows if r["say_unreachable"] >= 3]
         print(f"{market}: {len(rows)} businesses, {sum(1 for r in rows if r['say_unreachable'])} with at least one unreachable complaint, {len(some)} with three or more")

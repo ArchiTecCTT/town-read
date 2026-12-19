@@ -5,7 +5,7 @@
 Takes the home page and up to three pages it links to that look like they describe the business (about, services,
 prices, hours, emergency), keeps the sentences, and writes them per business to the market's raw folder.
 """
-import concurrent.futures as cf, html, json, re, sys, urllib.parse, urllib.request
+import concurrent.futures as cf, html, ipaddress, json, re, socket, sys, urllib.parse, urllib.request
 
 from . import market_dir
 
@@ -15,10 +15,30 @@ AGENT = "Mozilla/5.0 (compatible; market-research-fetch)"
 PAGES, LIMIT, KEEP = 3, 600_000, 9_000
 
 
+def public(url) -> bool:
+    """True for an http(s) address on the public internet. A listing's website is whatever its owner typed, and may point, or redirect,
+    at this machine or its network (127.0.0.1, 10.x, 192.168.x, a cloud's 169.254.169.254): those are never fetched."""
+    try:
+        u = urllib.parse.urlparse(url)
+        return u.scheme in ("http", "https") and all(ipaddress.ip_address(a[4][0].split("%")[0]).is_global for a in socket.getaddrinfo(u.hostname, None))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+class PublicOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if public(newurl) else None
+
+
+OPEN = urllib.request.build_opener(PublicOnly).open
+
+
 def fetch(url):
     try:
+        if not public(url):
+            return "", url
         req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "text/html"})
-        with urllib.request.urlopen(req, timeout=12) as r:
+        with OPEN(req, timeout=12) as r:
             if "html" not in (r.headers.get("Content-Type") or "html"):
                 return "", url
             return r.read(LIMIT).decode(r.headers.get_content_charset() or "utf-8", "replace"), r.geturl()
