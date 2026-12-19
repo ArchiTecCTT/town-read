@@ -31,6 +31,7 @@ WARM = False  # with --warm, a market the page is looking at has its prompt read
 FRESH = 25 * 60  # seconds a key keeps a prompt cached after reading it, with room to spare (it was still there after 30 minutes idle)
 _read_at: dict[str, float] = {}  # market -> when its keys last read its prompt
 MAX_ASKING, MAX_BUILDING, MAX_BODY = 4, 1, 4096  # questions and markets under way at once (each spends credit), and the bytes of a request
+TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}  # the page's own files, whatever this machine's table of types says
 HOSTS = {"127.0.0.1", "localhost", "[::1]"}  # the names this server answers to; --host adds one, for a copy behind a proxy
 
 
@@ -343,7 +344,9 @@ class Handler(BaseHTTPRequestHandler):
     def send(self, code, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(code); self.send_header("Content-Type", ctype + ("; charset=utf-8" if "text" in ctype or "json" in ctype or "javascript" in ctype else ""))
-        self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")  # a reply is what its type says, never guessed at by the browser
+        self.send_header("X-Frame-Options", "DENY")  # never shown inside another site's page, where a click could be steered
         self.end_headers(); self.wfile.write(data)
 
     def market_send(self, market, body):
@@ -430,7 +433,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(404, {"error": "no such market"})
         f = (WEB / (u.path.lstrip("/") or "index.html")).resolve()
         if WEB.resolve() in f.parents and f.is_file():
-            return self.send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+            return self.send(200, f.read_bytes(), TYPES.get(f.suffix) or mimetypes.guess_type(f.name)[0] or "application/octet-stream")
         self.send(404, {"error": "not found"})
 
     def do_POST(self):
@@ -448,7 +451,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": "not a request"})
         if path == "/api/market":
             request = " ".join(str(body.get("request", "")).split())[:120]
-            if not NEW_MARKETS:
+            if not NEW_MARKETS or ANONYMOUS:  # a public copy never builds one, with or without its button
                 return self.send(403, {"error": "New markets are switched off here."})
             if body.get("dismiss"):  # clear a market that failed to build
                 with LOCK:

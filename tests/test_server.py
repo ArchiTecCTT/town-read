@@ -49,6 +49,25 @@ def test_the_page_itself_is_served(port):
     assert call(port, "GET", "/app.js", {"Sec-Fetch-Site": "same-origin"})[0] == 200
 
 
+@pytest.mark.parametrize("path, kind", [("/", "text/html"), ("/app.js", "text/javascript"), ("/style.css", "text/css"), ("/api/nothing", "application/json")])
+def test_every_reply_says_what_it_is_and_stays_out_of_frames(port, path, kind):
+    # The browser is told not to guess a type, so the page's files must name theirs whatever this machine's table of types says.
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    with mock.patch.object(server.mimetypes, "guess_type", lambda name: ("text/plain", None)):
+        c.request("GET", path)
+        r = c.getresponse()
+        r.read()
+    assert r.getheader("Content-Type").split(";")[0] == kind
+    assert r.getheader("X-Content-Type-Options") == "nosniff" and r.getheader("X-Frame-Options") == "DENY"
+    c.close()
+
+
+def test_a_public_copy_builds_no_market_even_when_asked_to(port):
+    with mock.patch.object(server, "NEW_MARKETS", True), mock.patch.object(server, "ANONYMOUS", True):
+        assert call(port, "POST", "/api/market", JSON, BUILD)[0] == 403
+    assert nothing_started()
+
+
 @settings(max_examples=60, deadline=None)
 @given(names, ports, st.sampled_from(["/", "/app.js", "/api/markets", "/api/reviews?market=manila&ids=C001-R01"]))
 def test_a_name_that_is_not_this_servers_is_refused(port, name, at, path):
@@ -212,3 +231,14 @@ def test_a_public_copy_never_serves_what_singles_out_a_listing(body):
     assert all(b.get(k) is None for b in shown if isinstance(b, dict) and "cid" in b and "read" in b for k in ("area", "rating", "reviews_total"))
     if isinstance(before, dict) and "read" not in before and "list" not in before:
         assert after == before  # reviews keep their own stars
+
+
+
+@pytest.mark.parametrize("piece", ["<script>", "<a ", "<style", "<a href=", "<p", "<!--", "</div", "<a href='x"])
+def test_a_page_built_to_stall_the_reader_is_read_in_one_pass(piece):
+    # Each unclosed tag used to make the rest of the page be searched again: 100,000 bytes took 5 to 47 seconds, four times more per doubling.
+    page = piece * (sites.LIMIT // len(piece))  # as large as a page is read
+    began = time.time()
+    sites.sentences(page)
+    sites.links(page, "https://example.com/")
+    assert time.time() - began < 3

@@ -48,9 +48,9 @@ def fetch(url):
 
 def sentences(page: str) -> list[str]:
     """The sentences of a page: text with at least eight words, which drops menus, buttons and footers."""
-    page = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</\1>", " ", page)
-    page = re.sub(r"(?i)<(br|/p|/div|/li|/h[1-6]|/section|/tr|/td)\b[^>]*>", "\n", page)
-    text = html.unescape(re.sub(r"<[^>]+>", " ", page))
+    page = re.sub(r"(?is)<(script|style|noscript|svg|template|head)\b.*?(?:</\1>|\Z)", " ", page)  # one never closed takes the rest, as in a browser, and costs one pass
+    page = re.sub(r"(?i)<(br|/p|/div|/li|/h[1-6]|/section|/tr|/td)\b[^<>]*>", "\n", page)  # [^<>] here and below: a tag never closed
+    text = html.unescape(re.sub(r"<[^<>]+>", " ", page))                                    # ends at the next one, not at the end of the page
     out = []
     for line in text.split("\n"):
         line = re.sub(r"\s+", " ", line).strip()
@@ -61,7 +61,7 @@ def sentences(page: str) -> list[str]:
 
 def links(page: str, base: str) -> list[str]:
     host, out = urllib.parse.urlparse(base).netloc, []
-    for href in re.findall(r'(?i)<a\b[^>]*\bhref=["\']([^"\'#]+)', page):
+    for href in re.findall(r'(?i)<a\b[^<>]*\bhref=["\']([^"\'#]+)', page):  # [^<>]: a tag never closed is not searched to the end of the page
         url = urllib.parse.urljoin(base, href)
         u = urllib.parse.urlparse(url)
         if u.scheme in ("http", "https") and u.netloc == host and WANTED.search(u.path) and url not in out and url.rstrip("/") != base.rstrip("/"):

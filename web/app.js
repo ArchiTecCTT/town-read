@@ -175,10 +175,11 @@ function drawRun() {
   $("tally").hidden = !run.tally;
   if (run.tally) { put($("tally").firstChild, run.tally); put($("tally").lastChild, open ? "Hide steps" : "Show steps"); $("tally").setAttribute("aria-expanded", String(open)); }
   $("run").classList.toggle("open", open && !!run.tally);
-  $("steps").hidden = !open;
-  fill($("steps"), open ? run.rows : [], stepItem);
+  $("run").classList.toggle("shut", !open);  // folded, the rows stay in place under the fold, so opening and closing can glide
+  $("steps").inert = !open;
+  fill($("steps"), run.rows, stepItem);
 }
-$("tally").onclick = () => { runOpen[sheet.key] = !runOpen[sheet.key]; drawRun(); if (runOpen[sheet.key]) again($("steps"), "turn"); };
+$("tally").onclick = () => { runOpen[sheet.key] = !runOpen[sheet.key]; drawRun(); };
 
 // What asking will do, shown before anything is asked.
 function planSteps() {
@@ -283,7 +284,11 @@ function draw(next) {
   sheet = next;
   if (fresh) $("findings").replaceChildren();
   put($("title"), next.title);
-  line($("sub"), next.sub); drawRun(); line($("headline"), next.headline);
+  line($("sub"), next.sub);
+  $("run").classList.toggle("still", fresh);  // another sheet's steps are simply there, open or folded; only a change on the same sheet glides
+  drawRun();
+  if (fresh) { void $("fold").offsetHeight; $("run").classList.remove("still"); }
+  line($("headline"), next.headline);
   fill($("lead"), next.lead || [], quoteItem); $("lead").hidden = !(next.lead || []).length;
   $("wall").hidden = !next.wall;
   $("read").hidden = !next.rows.length;

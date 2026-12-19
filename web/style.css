@@ -66,14 +66,17 @@ button, input { font: inherit; color: inherit; }
 #act { margin-top: 14px; }
 .sub { margin: 8px 0 0; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .run { margin: 14px 0 0; font-variant-numeric: tabular-nums; }
-.run.open { padding-bottom: 12px; border-bottom: 1px solid var(--line-soft); }
+.run { border-bottom: 1px solid transparent; }
+.run.open { padding-bottom: 12px; border-bottom-color: var(--line-soft); }
 .tally { display: flex; align-items: baseline; gap: 14px; padding: 0; background: none; border: 0; text-align: left; color: var(--muted); font-size: 13px; cursor: pointer; }
 .tally .a { color: var(--faint); transition: color 0.15s ease; }
 .tally .a::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 0 2px 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform 0.2s ease; }
 .tally[aria-expanded="true"] .a::after { transform: translateY(3px) rotate(-135deg); }
 .tally:hover .a { color: var(--text); }
-.steps { list-style: none; margin: 0; padding: 0; }
-.tally:not([hidden]) + .steps { margin-top: 10px; }
+.fold { display: grid; grid-template-rows: 1fr; }
+.run.shut .fold { grid-template-rows: 0fr; }
+.steps { list-style: none; margin: 0; padding: 0; min-height: 0; overflow: hidden; }
+.tally:not([hidden]) + .fold li:first-child { padding-top: 13px; }
 .steps li { padding: 5px 0; }
 .steps .r { display: grid; grid-template-columns: 58px auto minmax(0, 1fr) auto; gap: 0 14px; align-items: baseline; font-size: 13.5px; }
 .steps .w { justify-self: start; padding: 0 7px; border-radius: 6px; background: rgba(214, 210, 202, 0.06); color: var(--muted); font-size: 11.5px; line-height: 19px; transition: background-color 0.2s ease, color 0.2s ease; }
@@ -162,11 +165,8 @@ mark { background: var(--mark); color: var(--text); border-radius: 3px; padding:
   .answer.swap > .sub, .answer.swap > .run { animation-delay: 0.03s; }
   .answer.swap > .headline, .answer.swap > .lead { animation-delay: 0.05s; }
   .steps li[data-state="running"] .n { animation: breathe 1.8s ease-in-out infinite; }
-  .steps.turn > li { animation: rise 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
-  .steps.turn > li:nth-child(2) { animation-delay: 0.02s; }
-  .steps.turn > li:nth-child(3) { animation-delay: 0.04s; }
-  .steps.turn > li:nth-child(4) { animation-delay: 0.06s; }
-  .steps.turn > li:nth-child(n + 5) { animation-delay: 0.08s; }
+  .run:not(.still) .fold { transition: grid-template-rows 0.34s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .run:not(.still) { transition: padding-bottom 0.34s cubic-bezier(0.2, 0.7, 0.2, 1), border-color 0.34s ease; }
   .answer.swap > .wall { animation-delay: 0.07s; }
   .answer.swap > .read, .answer.swap > .waiting { animation-delay: 0.11s; }
   .findings li.in { animation: rise 0.28s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
